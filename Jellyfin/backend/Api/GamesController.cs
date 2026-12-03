@@ -1,7 +1,12 @@
+using System.Net;
 using System.Net.Mime;
+using System.Text.Json;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Mvc;
+using Moonfin.Games;
+using Moonfin.Romm;
 using Moonfin.Server.Models;
 using Moonfin.Server.Services;
 
@@ -26,26 +31,27 @@ namespace Moonfin.Server.Api;
 [Route("Moonfin/Games")]
 public class GamesController : ControllerBase
 {
-    private const int MaxArtworkPriorityItems = 128;
-    private static readonly TimeSpan OriginalManifestRefresh = TimeSpan.FromSeconds(30);
     private readonly GamesService _gamesService;
     private readonly CoresService _coresService;
     private readonly GameArtworkReconciliationService _artwork;
     private readonly GameArtworkDeliveryLimiter _artworkDeliveryLimiter;
     private readonly ArcadeCompatibilityService _arcadeCompatibility;
+    private readonly RommSource _romm;
 
     public GamesController(
         GamesService gamesService,
         CoresService coresService,
         GameArtworkReconciliationService artwork,
         GameArtworkDeliveryLimiter artworkDeliveryLimiter,
-        ArcadeCompatibilityService arcadeCompatibility)
+        ArcadeCompatibilityService arcadeCompatibility,
+        RommSource romm)
     {
         _gamesService = gamesService;
         _coresService = coresService;
         _artwork = artwork;
         _artworkDeliveryLimiter = artworkDeliveryLimiter;
         _arcadeCompatibility = arcadeCompatibility;
+        _romm = romm;
     }
 
     /// <summary>Diagnostic dump for troubleshooting library detection (admin only).</summary>
@@ -87,69 +93,16 @@ public class GamesController : ControllerBase
             return Ok(Array.Empty<GameSystem>());
         }
 
-        var systems = (await _artwork.GetSystemsAsync(libraryId, cancellationToken).ConfigureAwait(false)).ToList();
+        var systems = (await _artwork.GetSystemsAsync(libraryId, this.GetUserIdFromClaims(), cancellationToken).ConfigureAwait(false)).ToList();
 
         // One catalog pass for every system on the page. Reading them one at a time re-walked the
         // whole catalog per system, so a library's browse request cost systems x entries.
         var artworkBySystem = await _artwork
             .GetSystemArtworkBatchAsync(libraryId, systems.Select(system => system.Id), cancellationToken)
             .ConfigureAwait(false);
-        foreach (var system in systems)
-        {
-            if (!artworkBySystem.TryGetValue(system.Id, out var artwork) || artwork.System.PreviewGameIds.Count == 0)
-            {
-                continue;
-            }
-
-            var panels = BuildPreviewPanels(libraryId, artwork);
-            if (panels.Count > 0)
-            {
-                system.PreviewArtwork = new GameSystemPreviewArtwork
-                {
-                    SelectionGeneration = artwork.System.InventoryGeneration ?? ArtworkGeneration(artwork.System.Generation),
-                    Panels = panels,
-                };
-            }
-        }
+        GameArtworkApi.AttachPreviews(libraryId, systems, artworkBySystem);
 
         return Ok(systems);
-    }
-
-    /// <summary>
-    /// Projects one system's durable preview choice into renderable panels, in the persisted order.
-    /// The renderable boxart entries are indexed once rather than rescanned per panel.
-    /// </summary>
-    private List<GameSystemPreviewPanel> BuildPreviewPanels(string libraryId, GameArtworkSystemReadResult artwork)
-    {
-        var renderableBoxart = new Dictionary<string, GameArtworkReadEntry>(StringComparer.Ordinal);
-        foreach (var entry in artwork.Entries)
-        {
-            if (string.Equals(entry.Role, "boxart", StringComparison.Ordinal) && IsRenderable(entry.Entry))
-            {
-                // TryAdd, not the indexer: the replaced FirstOrDefault took the first match.
-                renderableBoxart.TryAdd(entry.GameId, entry);
-            }
-        }
-
-        var panels = new List<GameSystemPreviewPanel>();
-        foreach (var gameId in artwork.System.PreviewGameIds)
-        {
-            if (panels.Count == 4)
-            {
-                break;
-            }
-
-            if (renderableBoxart.TryGetValue(gameId, out var entry))
-            {
-                panels.Add(new GameSystemPreviewPanel
-                {
-                    GameId = entry.GameId,
-                    Artwork = ToDescriptor(libraryId, entry.GameId, entry.Role, entry.Entry),
-                });
-            }
-        }
-
-        return panels;
     }
 
     /// <summary>Advertises the additive, manifest-driven artwork protocol for newer clients.</summary>
@@ -157,15 +110,7 @@ public class GamesController : ControllerBase
     [Authorize]
     [Produces(MediaTypeNames.Application.Json)]
     [ProducesResponseType(StatusCodes.Status200OK)]
-    public ActionResult<GameArtworkCapabilities> GetArtworkCapabilities() => Ok(new GameArtworkCapabilities
-    {
-        ProtocolVersion = 3,
-        Manifest = true,
-        VersionedAssets = true,
-        PriorityHints = true,
-        SystemPreviews = true,
-        Dimensions = true,
-    });
+    public ActionResult<GameArtworkCapabilities> GetArtworkCapabilities() => Ok(GameArtworkApi.Capabilities());
 
     /// <summary>Returns one system's locally cataloged artwork state without scheduling provider work.</summary>
     [HttpGet("{libraryId}/ArtworkManifest")]
@@ -200,25 +145,14 @@ public class GamesController : ControllerBase
         // (Task D8, which changes what a "page" of this response even is) and a separate pending
         // change to when `Generation` is bumped. Removing either mechanism unilaterally before
         // those land would be an unreviewed protocol break for the old client.
-        var currentGeneration = ArtworkGeneration(artwork.System.Generation);
+        var currentGeneration = GameArtworkApi.Generation(artwork.System.Generation);
         Response.Headers["ETag"] = "\"" + currentGeneration + "\"";
         if (string.Equals(generation, currentGeneration, StringComparison.Ordinal))
         {
             return StatusCode(StatusCodes.Status304NotModified);
         }
 
-        var entries = artwork.Entries
-            .GroupBy(entry => entry.GameId, StringComparer.Ordinal)
-            .Select(group => new GameArtworkManifestEntry
-            {
-                GameId = group.Key,
-                Artwork = group.ToDictionary(
-                    entry => entry.Role,
-                    entry => ToDescriptor(libraryId, entry.GameId, entry.Role, entry.Entry),
-                    StringComparer.Ordinal),
-            })
-            .ToList();
-        return Ok(new GameArtworkManifest { Generation = currentGeneration, Entries = entries });
+        return Ok(GameArtworkApi.Manifest(libraryId, artwork));
     }
 
     /// <summary>Promotes already cataloged artwork work in client-provided priority order.</summary>
@@ -243,9 +177,9 @@ public class GamesController : ControllerBase
             return BadRequest(new { error = "A systemId is required." });
         }
 
-        if (request.Items.Count > MaxArtworkPriorityItems)
+        if (request.Items.Count > GameArtworkApi.MaxArtworkPriorityItems)
         {
-            return BadRequest(new { error = $"At most {MaxArtworkPriorityItems} artwork priority items may be submitted at once." });
+            return BadRequest(new { error = $"At most {GameArtworkApi.MaxArtworkPriorityItems} artwork priority items may be submitted at once." });
         }
 
         var system = await _artwork.GetSystemArtworkAsync(libraryId, request.SystemId, cancellationToken).ConfigureAwait(false);
@@ -254,7 +188,7 @@ public class GamesController : ControllerBase
             return NotFound();
         }
 
-        if (!string.Equals(request.KnownGeneration, ArtworkGeneration(system.System.Generation), StringComparison.Ordinal))
+        if (!string.Equals(request.KnownGeneration, GameArtworkApi.Generation(system.System.Generation), StringComparison.Ordinal))
         {
             return BadRequest(new { error = "The artwork generation is no longer current." });
         }
@@ -277,7 +211,7 @@ public class GamesController : ControllerBase
             }
 
             var seenRoles = new HashSet<string>(StringComparer.Ordinal);
-            if (item.Roles.Any(role => !IsArtworkRole(role) || !seenRoles.Add(role)))
+            if (item.Roles.Any(role => !GameArtworkApi.IsRole(role) || !seenRoles.Add(role)))
             {
                 return BadRequest(new { error = "Artwork roles must be distinct boxart, snap, or title values." });
             }
@@ -311,7 +245,7 @@ public class GamesController : ControllerBase
             return ArtworkNotFound(confirmedMissing: false);
         }
 
-        if (!IsArtworkRole(role))
+        if (!GameArtworkApi.IsRole(role))
         {
             return ArtworkNotFound(confirmedMissing: false);
         }
@@ -352,8 +286,8 @@ public class GamesController : ControllerBase
             return NotFound();
         }
 
-        var role = NormalizeLegacyRole(type);
-        if (type != null && !IsArtworkRole(type))
+        var role = GameArtworkApi.NormalizeLegacyRole(type);
+        if (type != null && !GameArtworkApi.IsRole(type))
         {
             return BadRequest(new { error = "Artwork type must be boxart, snap, or title." });
         }
@@ -361,6 +295,33 @@ public class GamesController : ControllerBase
         return await _artwork.RequestRefreshAsync(libraryId, gameId, role, cancellationToken).ConfigureAwait(false)
             ? Accepted()
             : NotFound();
+    }
+
+    /// <summary>
+    /// Administrator-only library-wide repair, run in the background: checks the library's game
+    /// metadata for updates, then reopens artwork that never found an original.
+    /// </summary>
+    [HttpPost("{libraryId}/Artwork/Refresh")]
+    [Authorize(Policy = "RequiresElevation")]
+    [Produces(MediaTypeNames.Application.Json)]
+    [ProducesResponseType(StatusCodes.Status202Accepted)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public IActionResult RefreshLibraryArtwork([FromRoute] string libraryId, [FromQuery] string? system)
+    {
+        if (!GamesEnabled())
+        {
+            return NotFound();
+        }
+
+        return _artwork.StartLibraryArtworkRefresh(libraryId, system) switch
+        {
+            LibraryArtworkRefreshStatus.NotFound => NotFound(),
+            LibraryArtworkRefreshStatus.BadSystem => BadRequest(new { error = "Unknown system." }),
+            LibraryArtworkRefreshStatus.Conflict => Conflict(new { error = "An artwork refresh for this library is already running." }),
+            _ => Accepted(),
+        };
     }
 
     /// <summary>Lists the games inside a library, optionally filtered to one system.</summary>
@@ -377,7 +338,35 @@ public class GamesController : ControllerBase
             return Ok(Array.Empty<GameSummary>());
         }
 
-        return Ok(_gamesService.GetGames(libraryId, system));
+        return Ok(_gamesService.GetGames(libraryId, system, this.GetUserIdFromClaims()));
+    }
+
+    /// <summary>A library's newest games for the home screen, by date added or with sort=released by release year.</summary>
+    [HttpGet("{libraryId}/Recent")]
+    [Authorize]
+    [Produces(MediaTypeNames.Application.Json)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult<IEnumerable<RecentGame>>> GetRecentGames(
+        [FromRoute] string libraryId,
+        [FromQuery] string? sort,
+        [FromQuery] int? limit,
+        CancellationToken cancellationToken)
+    {
+        if (!GamesEnabled())
+        {
+            return Ok(Array.Empty<RecentGame>());
+        }
+
+        var games = _gamesService.GetRecentGames(
+            libraryId,
+            this.GetUserIdFromClaims(),
+            string.Equals(sort, "released", StringComparison.OrdinalIgnoreCase),
+            Math.Clamp(limit ?? 16, 1, 100));
+        var artwork = await _artwork
+            .GetSystemArtworkBatchAsync(libraryId, games.Select(game => game.System).Distinct(StringComparer.Ordinal), cancellationToken)
+            .ConfigureAwait(false);
+        GameArtworkApi.AttachBoxart(libraryId, games, artwork);
+        return Ok(games);
     }
 
     /// <summary>Resolves a single game's full detail (ROM, core, BIOS files).</summary>
@@ -570,9 +559,10 @@ public class GamesController : ControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status413PayloadTooLarge)]
-    public IActionResult GetRom(
+    public async Task<IActionResult> GetRom(
         [FromRoute] string libraryId,
         [FromRoute] string token,
+        CancellationToken cancellationToken,
         [FromRoute] string? fileName = null)
     {
         if (!GamesEnabled())
@@ -580,15 +570,34 @@ public class GamesController : ControllerBase
             return NotFound();
         }
 
-        // The optional filename gives filename-sensitive emulators (MAME) the original archive
-        // name in the URL. It is deliberately never used for path resolution or authorization.
+        if (_romm.Owns(libraryId))
+        {
+            return await ServeRommRomAsync(token, cancellationToken).ConfigureAwait(false);
+        }
+
+        // The optional filename gives filename-sensitive emulators (MAME, and the PlayStation core
+        // for a .pbp) the original file name in the URL. It's deliberately never used for path
+        // resolution or authorization.
         _ = fileName;
         var path = _gamesService.ResolveFilePath(libraryId, token, allowBios: false);
+        if (!string.IsNullOrEmpty(path) && GameSystemCoreResolver.IsCueSheet(path))
+        {
+            var discSet = DiscSet.ForCueSheet(path);
+            return discSet == null ? NotFound() : await StreamDiscSetAsync(discSet).ConfigureAwait(false);
+        }
+
         if (!string.IsNullOrEmpty(path) && GamesService.IsArchive(path))
         {
-            if (_gamesService.ShouldPreserveArchive(libraryId, path))
+            var core = _gamesService.SystemCoreFor(libraryId, path) ?? string.Empty;
+            if (GameSystemCoreResolver.ShouldPreserveArchiveForCore(core, path))
             {
                 return StreamFile(path);
+            }
+
+            if (GameSystemCoreResolver.ShouldRepackArchiveForCore(core, path))
+            {
+                var discSet = DiscSet.ForSevenZip(path);
+                return discSet == null ? NotFound() : await StreamDiscSetAsync(discSet).ConfigureAwait(false);
             }
 
             return HttpMethods.IsHead(Request.Method)
@@ -621,7 +630,7 @@ public class GamesController : ControllerBase
             return ArtworkNotFound(confirmedMissing: false);
         }
 
-        var role = NormalizeLegacyRole(type);
+        var role = GameArtworkApi.NormalizeLegacyRole(type);
         var artwork = await _artwork.GetArtworkAsync(libraryId, gameId, role, cancellationToken).ConfigureAwait(false);
         if (artwork == null)
         {
@@ -659,21 +668,11 @@ public class GamesController : ControllerBase
         var asset = _artwork.ResolveLocalArtwork(
             artwork.Entry,
             artwork.Entry.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture),
-            WantsFullResolution(full));
+            GameArtworkApi.WantsFullResolution(full));
         return asset == null
             ? ArtworkNotFound(confirmedMissing: false)
             : await ServeArtworkAsync(asset, versionedUrl: false, cancellationToken).ConfigureAwait(false);
     }
-
-    /// <summary>
-    /// True for <c>full=1</c>/<c>full=true</c> (any other non-empty, non-"0"/"false" value also
-    /// counts, so this is lenient about exactly how a caller spells "yes"). Missing, empty,
-    /// "0", or "false" all mean "give me the default derived thumbnail".
-    /// </summary>
-    private static bool WantsFullResolution(string? full) =>
-        !string.IsNullOrEmpty(full)
-        && full != "0"
-        && !string.Equals(full, "false", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Serves one local artwork asset. <paramref name="versionedUrl"/> distinguishes
@@ -702,30 +701,14 @@ public class GamesController : ControllerBase
             lease.Dispose();
             return Task.CompletedTask;
         });
-        Response.Headers["Cache-Control"] = SelectArtworkCacheControl(versionedUrl, asset.IsThumbnail);
+        Response.Headers["Cache-Control"] = GameArtworkApi.CacheControl(versionedUrl, asset.IsThumbnail);
         Response.Headers["X-Content-Type-Options"] = "nosniff";
         return PhysicalFile(asset.Path, asset.ContentType);
     }
 
-    /// <summary>
-    /// Picks the artwork <c>Cache-Control</c> value. Versioned URLs (the <c>{revision}</c>
-    /// route) may be cached as <c>immutable</c> because a stale copy simply falls out of use
-    /// once the revision segment changes. The legacy, unversioned thumb route has no such
-    /// signal, so it gets a short, must-revalidate lifetime instead -- <c>PhysicalFile</c>
-    /// already emits a Last-Modified header and honors conditional GETs, so revalidation is a
-    /// cheap 304, not a re-fetch.
-    /// </summary>
-    internal static string SelectArtworkCacheControl(bool versionedUrl, bool isThumbnail) =>
-        versionedUrl && isThumbnail
-            ? "private,max-age=31536000,immutable"
-            : versionedUrl
-                ? "private,max-age=7200"
-                : "private,max-age=300,must-revalidate";
-
     private IActionResult RetryableArtworkResponse(int statusCode, TimeSpan retryAfter)
     {
-        var seconds = Math.Max(1, (int)Math.Ceiling(Math.Max(0, retryAfter.TotalSeconds)));
-        Response.Headers["Retry-After"] = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Response.Headers["Retry-After"] = GameArtworkApi.RetryAfterSeconds(retryAfter).ToString(System.Globalization.CultureInfo.InvariantCulture);
         Response.Headers["Cache-Control"] = "no-store";
         return StatusCode(statusCode);
     }
@@ -736,69 +719,6 @@ public class GamesController : ControllerBase
         return NotFound();
     }
 
-    internal static GameArtworkDescriptor ToDescriptor(string libraryId, string gameId, string role, ArtworkCatalogEntry entry)
-    {
-        var descriptor = new GameArtworkDescriptor { State = ArtworkState(entry.State) };
-        if (IsRenderable(entry))
-        {
-            var revision = entry.Revision.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            descriptor.Revision = revision;
-            descriptor.Url = $"/Moonfin/Games/{Uri.EscapeDataString(libraryId)}/Artwork/{Uri.EscapeDataString(gameId)}/{role}/{revision}";
-            if (entry.Width is > 0 && entry.Height is > 0)
-            {
-                descriptor.Width = entry.Width;
-                descriptor.Height = entry.Height;
-            }
-        }
-
-        if (entry.State == ArtworkCatalogState.OriginalReady)
-        {
-            var refresh = entry.RetryAfterUtc is { } retryAfter && retryAfter > DateTimeOffset.UtcNow
-                ? retryAfter - DateTimeOffset.UtcNow
-                : OriginalManifestRefresh;
-            descriptor.RefreshAfterSeconds = Math.Max(1, (int)Math.Ceiling(refresh.TotalSeconds));
-        }
-        else if (entry.State == ArtworkCatalogState.Retryable && entry.RetryAfterUtc is { } retryAfter)
-        {
-            descriptor.RetryAfterSeconds = Math.Max(1, (int)Math.Ceiling(Math.Max(0, (retryAfter - DateTimeOffset.UtcNow).TotalSeconds)));
-        }
-        else if (entry.State == ArtworkCatalogState.Pending)
-        {
-            descriptor.RefreshAfterSeconds = 5;
-        }
-
-        return descriptor;
-    }
-
-    private static bool IsRenderable(ArtworkCatalogEntry entry) =>
-        entry.State switch
-        {
-            ArtworkCatalogState.OriginalReady => !string.IsNullOrWhiteSpace(entry.OriginalPath),
-            ArtworkCatalogState.ThumbnailReady => !string.IsNullOrWhiteSpace(entry.ThumbnailPath) || !string.IsNullOrWhiteSpace(entry.OriginalPath),
-            _ => false,
-        };
-
-    private static string ArtworkState(ArtworkCatalogState state) => state switch
-    {
-        ArtworkCatalogState.OriginalReady => "originalReady",
-        ArtworkCatalogState.ThumbnailReady => "thumbnailReady",
-        ArtworkCatalogState.Missing => "missing",
-        ArtworkCatalogState.Retryable => "transientFailure",
-        _ => "pending",
-    };
-
-    private static string ArtworkGeneration(long generation) =>
-        "artwork-" + generation.ToString(System.Globalization.CultureInfo.InvariantCulture);
-
-    private static string NormalizeLegacyRole(string? type) =>
-        string.Equals(type, "snap", StringComparison.OrdinalIgnoreCase) ? "snap" :
-        string.Equals(type, "title", StringComparison.OrdinalIgnoreCase) ? "title" : "boxart";
-
-    private static bool IsArtworkRole(string? role) =>
-        string.Equals(role, "boxart", StringComparison.Ordinal) ||
-        string.Equals(role, "snap", StringComparison.Ordinal) ||
-        string.Equals(role, "title", StringComparison.Ordinal);
-
     /// <summary>Streams a BIOS file required by a system's core, HEAD included for the same
     /// cache check EmulatorJS runs on ROMs.</summary>
     [HttpGet("{libraryId}/Bios/{token}")]
@@ -806,11 +726,24 @@ public class GamesController : ControllerBase
     [Authorize]
     [ProducesResponseType(StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
-    public IActionResult GetBios([FromRoute] string libraryId, [FromRoute] string token)
+    public async Task<IActionResult> GetBios(
+        [FromRoute] string libraryId,
+        [FromRoute] string token,
+        CancellationToken cancellationToken)
     {
         if (!GamesEnabled())
         {
             return NotFound();
+        }
+
+        if (_romm.Owns(libraryId))
+        {
+            var romm = _romm.ForUser(this.GetUserIdFromClaims());
+            var firmware = romm.FindFirmware(token);
+            var client = romm.CreateClient();
+            return firmware == null || client == null
+                ? NotFound()
+                : await ProxyRommAsync((method, range) => client.SendFirmwareAsync(method, firmware, range, cancellationToken), cancellationToken).ConfigureAwait(false);
         }
 
         var path = _gamesService.ResolveFilePath(libraryId, token, allowBios: true);
@@ -880,6 +813,42 @@ public class GamesController : ControllerBase
         return PhysicalFile(path, "application/octet-stream", enableRangeProcessing: true);
     }
 
+    // Sends a PlayStation disc set as an uncompressed zip written as it goes out, so there's no
+    // size limit and every track arrives.
+    private async Task<IActionResult> StreamDiscSetAsync(DiscSet discSet)
+    {
+        Response.ContentType = "application/zip";
+        Response.ContentLength = discSet.Length;
+        if (HttpMethods.IsHead(Request.Method))
+        {
+            return new EmptyResult();
+        }
+
+        // Kestrel refuses synchronous writes unless they're allowed, and the zip is written that way.
+        var bodyControl = HttpContext.Features.Get<IHttpBodyControlFeature>();
+        if (bodyControl != null)
+        {
+            bodyControl.AllowSynchronousIO = true;
+        }
+
+        try
+        {
+            await Task.Run(() => discSet.WriteTo(Response.Body), HttpContext.RequestAborted).ConfigureAwait(false);
+        }
+        catch (Exception) when (!Response.HasStarted)
+        {
+            Response.ContentType = null;
+            Response.ContentLength = null;
+            return NotFound();
+        }
+        catch (Exception) when (HttpContext.RequestAborted.IsCancellationRequested)
+        {
+            // The client went away partway through.
+        }
+
+        return new EmptyResult();
+    }
+
     // Unpacks a single-ROM .zip/.7z in memory so the client gets raw ROM bytes, exactly like an
     // unpacked file. MAME ZIPs bypass this and are streamed intact. ROMs only, never BIOS.
     private IActionResult StreamExtractedRom(string path)
@@ -929,10 +898,241 @@ public class GamesController : ControllerBase
         return new EmptyResult();
     }
 
+    /// <summary>Checks the address and token in the admin page form, so they can be tried before saving.</summary>
+    [HttpPost("Romm/Test")]
+    [Authorize(Policy = "RequiresElevation")]
+    [Consumes(MediaTypeNames.Application.Json)]
+    [Produces(MediaTypeNames.Application.Json)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult<RommTestResult>> TestRomm(
+        [FromBody] RommTestRequest? request,
+        CancellationToken cancellationToken)
+    {
+        var baseUrl = RommClient.NormalizeBaseUrl(request?.Url);
+        var token = RommClient.NormalizeToken(request?.Token);
+        if (baseUrl == null)
+        {
+            return Ok(new RommTestResult { Error = "Enter the RomM address, like http://192.168.1.20:8080." });
+        }
+
+        if (token == null)
+        {
+            return Ok(new RommTestResult { Error = "Enter a RomM client token." });
+        }
+
+        try
+        {
+            var info = await _romm.ClientFor(baseUrl, token).CheckAsync(cancellationToken).ConfigureAwait(false);
+            return Ok(new RommTestResult
+            {
+                Ok = true,
+                Version = info.Version,
+                PlatformCount = info.PlatformCount,
+                SupportedPlatformCount = info.SupportedPlatformCount,
+                SupportedRomCount = info.SupportedRomCount,
+            });
+        }
+        catch (Exception ex) when (ex is JsonException or RommRequestException { StatusCode: StatusCodes.Status404NotFound })
+        {
+            return Ok(new RommTestResult { Error = "That address answered, but not like a RomM server." });
+        }
+        catch (RommRequestException ex)
+        {
+            return Ok(new RommTestResult { Error = ex.Message + "." });
+        }
+        catch (HttpRequestException)
+        {
+            return Ok(new RommTestResult { Error = "Couldn't reach RomM at that address." });
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return Ok(new RommTestResult { Error = "RomM didn't answer in time." });
+        }
+    }
+
+    /// <summary>The signed-in user's link to their own RomM account. A pending link is checked with RomM on each call.</summary>
+    [HttpGet("Romm/Account")]
+    [Authorize]
+    [Produces(MediaTypeNames.Application.Json)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult<RommAccountStatus>> GetRommAccount(CancellationToken cancellationToken)
+    {
+        var userId = this.GetUserIdFromClaims();
+        if (userId == null)
+        {
+            return Unauthorized();
+        }
+
+        return _romm.Accounts == null || !GamesEnabled()
+            ? Ok(new RommAccountStatus())
+            : Ok(await _romm.Accounts.StatusAsync(userId.Value, cancellationToken).ConfigureAwait(false));
+    }
+
+    /// <summary>Starts linking the signed-in user's RomM account, which they approve in RomM.</summary>
+    [HttpPost("Romm/Account")]
+    [Authorize]
+    [Produces(MediaTypeNames.Application.Json)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult<RommAccountStatus>> LinkRommAccount(CancellationToken cancellationToken)
+    {
+        var userId = this.GetUserIdFromClaims();
+        if (userId == null)
+        {
+            return Unauthorized();
+        }
+
+        return _romm.Accounts == null || !GamesEnabled()
+            ? Ok(new RommAccountStatus())
+            : Ok(await _romm.Accounts.StartLinkAsync(userId.Value, cancellationToken).ConfigureAwait(false));
+    }
+
+    [HttpDelete("Romm/Account")]
+    [Authorize]
+    [Produces(MediaTypeNames.Application.Json)]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult<RommAccountStatus> UnlinkRommAccount()
+    {
+        var userId = this.GetUserIdFromClaims();
+        if (userId == null)
+        {
+            return Unauthorized();
+        }
+
+        return Ok(_romm.Accounts?.Unlink(userId.Value) ?? new RommAccountStatus());
+    }
+
+    private async Task<IActionResult> ServeRommRomAsync(string gameId, CancellationToken cancellationToken)
+    {
+        var romm = _romm.ForUser(this.GetUserIdFromClaims());
+        var game = romm.FindGame(gameId);
+        var client = romm.CreateClient();
+        if (game == null || client == null)
+        {
+            return NotFound();
+        }
+
+        if (!game.UnpackArchive && !game.RepackArchive)
+        {
+            return await ProxyRommAsync((method, range) => client.SendRomAsync(method, game, range, cancellationToken), cancellationToken).ConfigureAwait(false);
+        }
+
+        // A zipped ROM is unpacked here and a PlayStation .7z is repacked as a zip, the same way
+        // a folder library does it. RomM listed the archive's contents, so a HEAD needs no download.
+        if (HttpMethods.IsHead(Request.Method))
+        {
+            Response.ContentType = "application/octet-stream";
+            Response.ContentLength = game.ServedSizeBytes;
+            Response.Headers.AcceptRanges = "bytes";
+            return new EmptyResult();
+        }
+
+        var temp = Path.Combine(Path.GetTempPath(), $"moonfin-romm-{Guid.NewGuid():N}{Path.GetExtension(game.Rom.FileName)}");
+        try
+        {
+            var status = await client.DownloadRomAsync(game, temp, GamesService.MaxExtractedRomBytes, cancellationToken).ConfigureAwait(false);
+            if (status == HttpStatusCode.RequestEntityTooLarge)
+            {
+                return StatusCode(
+                    StatusCodes.Status413PayloadTooLarge,
+                    new { error = $"The archive exceeds the {GamesService.MaxExtractedRomBytes / (1024 * 1024)} MB limit for extracted ROMs." });
+            }
+
+            if (status != HttpStatusCode.OK)
+            {
+                return RommFailure(status);
+            }
+
+            if (!game.RepackArchive)
+            {
+                return StreamExtractedRom(temp);
+            }
+
+            var discSet = DiscSet.ForSevenZip(temp);
+            return discSet == null ? NotFound() : await StreamDiscSetAsync(discSet).ConfigureAwait(false);
+        }
+        catch (HttpRequestException)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway);
+        }
+        finally
+        {
+            try
+            {
+                System.IO.File.Delete(temp);
+            }
+            catch (IOException)
+            {
+                // A temp file left behind is cleared with the rest of the temp folder.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Streams a RomM file to the app, passing a byte range through so a client can resume or
+    /// probe the size the same way it does against a file on disk.
+    /// </summary>
+    private async Task<IActionResult> ProxyRommAsync(
+        Func<HttpMethod, string?, Task<HttpResponseMessage>> send,
+        CancellationToken cancellationToken)
+    {
+        var head = HttpMethods.IsHead(Request.Method);
+        HttpResponseMessage upstream;
+        try
+        {
+            upstream = await send(head ? HttpMethod.Head : HttpMethod.Get, Request.Headers.Range.ToString()).ConfigureAwait(false);
+        }
+        catch (HttpRequestException)
+        {
+            return StatusCode(StatusCodes.Status502BadGateway);
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return StatusCode(StatusCodes.Status504GatewayTimeout);
+        }
+
+        using (upstream)
+        {
+            if (upstream.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.PartialContent))
+            {
+                return RommFailure(upstream.StatusCode);
+            }
+
+            Response.StatusCode = (int)upstream.StatusCode;
+            Response.ContentType = "application/octet-stream";
+            Response.ContentLength = upstream.Content.Headers.ContentLength;
+            Response.Headers.AcceptRanges = "bytes";
+            if (upstream.Content.Headers.ContentRange != null)
+            {
+                Response.Headers.ContentRange = upstream.Content.Headers.ContentRange.ToString();
+            }
+
+            if (!head)
+            {
+                await upstream.Content.CopyToAsync(Response.Body, cancellationToken).ConfigureAwait(false);
+            }
+
+            return new EmptyResult();
+        }
+    }
+
+    private IActionResult RommFailure(HttpStatusCode status) => status switch
+    {
+        HttpStatusCode.NotFound => NotFound(),
+        HttpStatusCode.RequestedRangeNotSatisfiable => StatusCode(StatusCodes.Status416RangeNotSatisfiable),
+        _ => StatusCode(StatusCodes.Status502BadGateway),
+    };
+
     private static bool GamesEnabled()
     {
         return MoonfinPlugin.Instance?.Configuration?.GamesEnabled == true;
     }
+}
+
+public sealed class RommTestRequest
+{
+    public string? Url { get; set; }
+
+    public string? Token { get; set; }
 }
 
 /// <summary>Request body for a per-user arcade core override.</summary>

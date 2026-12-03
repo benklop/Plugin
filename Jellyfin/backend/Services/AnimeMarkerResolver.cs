@@ -3,6 +3,7 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using Microsoft.Extensions.Logging;
+using Moonfin.Anime;
 
 namespace Moonfin.Server.Services;
 
@@ -235,17 +236,14 @@ public class AnimeMarkerResolver
             return result;
         }
 
-        var byNumber = new Dictionary<int, AnimeMarkerEpisode>();
-        foreach (var episode in entry.Episodes)
-        {
-            byNumber[episode.Number] = episode;
-        }
-
         result.RecapKnown = entry.RecapMalId != null;
 
-        foreach (var numbered in BuildNumbering(series).Episodes)
+        var matched = MatchEpisodes(series, entry);
+        result.MatchMode = matched.Match.Mode;
+
+        foreach (var numbered in matched.Numbering.Episodes)
         {
-            if (byNumber.TryGetValue(numbered.AbsoluteNumber, out var marker))
+            if (matched.BySlot.TryGetValue(SlotOf(numbered.Episode), out var marker))
             {
                 result.Episodes[numbered.Episode.Id.ToString("N")] = marker;
             }
@@ -253,6 +251,42 @@ public class AnimeMarkerResolver
 
         return result;
     }
+
+    /// <summary>
+    /// Pairs a series' episodes with a show's cached table, by absolute number unless the air
+    /// dates show the numbers are off. The result is keyed by season and episode number, so
+    /// every copy of an episode gets the same marker.
+    /// </summary>
+    public EpisodeMarkerMatch MatchEpisodes(Series series, AnimeMarkerCacheEntry entry)
+    {
+        var numbering = BuildNumbering(series);
+
+        var slots = numbering.Episodes
+            .GroupBy(numbered => SlotOf(numbered.Episode))
+            .OrderBy(group => group.First().AbsoluteNumber)
+            .ToList();
+
+        var match = AnimeEpisodeMatcher.Match(
+            slots.Select(group => new AnimeEpisodeSlot(
+                group.First().AbsoluteNumber,
+                group.Select(numbered => numbered.Episode.PremiereDate).FirstOrDefault(date => date != null),
+                group.First().Episode.Name)).ToList(),
+            entry.Episodes);
+
+        var bySlot = new Dictionary<(int Season, int Index), AnimeMarkerEpisode>();
+        for (var i = 0; i < slots.Count; i++)
+        {
+            if (match.Markers[i] is { } marker)
+            {
+                bySlot[slots[i].Key] = marker;
+            }
+        }
+
+        return new EpisodeMarkerMatch(numbering, match, bySlot);
+    }
+
+    private static (int Season, int Index) SlotOf(Episode episode) =>
+        (episode.ParentIndexNumber!.Value, episode.IndexNumber!.Value);
 
     public AnimeAudioKind? GetAudioForItem(BaseItem item)
     {
@@ -523,7 +557,7 @@ public class AnimeMarkerResolver
             .ThenBy(slot => slot.Index)
             .ToList();
 
-        var numbers = AssignAbsoluteNumbers(slots);
+        var numbers = AnimeEpisodeNumbering.AssignAbsoluteNumbers(slots);
         var absoluteBySlot = new Dictionary<(int Season, int Index), int>();
         for (var i = 0; i < slots.Count; i++)
         {
@@ -536,68 +570,7 @@ public class AnimeMarkerResolver
                 absoluteBySlot[(episode.ParentIndexNumber!.Value, episode.IndexNumber!.Value)]))
             .ToList();
 
-        return new SeriesNumbering(IsAlreadyAbsolute(slots) ? "absolute" : "per-season", numbered);
-    }
-
-    /// <summary>
-    /// True when the library already numbers this series absolutely (S04E207), which is the
-    /// case exactly when no index number repeats across the whole series.
-    /// </summary>
-    public static bool IsAlreadyAbsolute(IReadOnlyList<(int Season, int Index)> episodes) =>
-        episodes.Count > 0 &&
-        episodes.Select(episode => episode.Index).Distinct().Count() == episodes.Count;
-
-    /// <summary>
-    /// The absolute episode number for each of a series' episodes, given their season and
-    /// index numbers already sorted by season then index. Split out from the library query
-    /// because this is the part with the actual reasoning in it.
-    /// </summary>
-    public static int[] AssignAbsoluteNumbers(IReadOnlyList<(int Season, int Index)> episodes)
-    {
-        var numbers = new int[episodes.Count];
-        if (episodes.Count == 0)
-        {
-            return numbers;
-        }
-
-        // Index numbers unique across the whole series means the library is already
-        // numbering absolutely, so they are the answer as-is. When they repeat,
-        // each season restarts at 1 and the earlier seasons have to be added back on.
-        if (IsAlreadyAbsolute(episodes))
-        {
-            for (var i = 0; i < episodes.Count; i++)
-            {
-                numbers[i] = episodes[i].Index;
-            }
-
-            return numbers;
-        }
-
-        // A season's length is the highest index seen in it, not how many episodes are
-        // present, so a library missing an episode mid-season doesnt shift every later
-        // episode onto the wrong marker.
-        var seasonLengths = new Dictionary<int, int>();
-        foreach (var (season, index) in episodes)
-        {
-            seasonLengths[season] = seasonLengths.TryGetValue(season, out var length) && length > index
-                ? length
-                : index;
-        }
-
-        var offsets = new Dictionary<int, int>();
-        var running = 0;
-        foreach (var season in seasonLengths.Keys.OrderBy(season => season))
-        {
-            offsets[season] = running;
-            running += seasonLengths[season];
-        }
-
-        for (var i = 0; i < episodes.Count; i++)
-        {
-            numbers[i] = offsets[episodes[i].Season] + episodes[i].Index;
-        }
-
-        return numbers;
+        return new SeriesNumbering(AnimeEpisodeNumbering.IsAlreadyAbsolute(slots) ? "absolute" : "per-season", numbered);
     }
 }
 
@@ -633,6 +606,15 @@ public record NumberedEpisode(Episode Episode, int AbsoluteNumber);
 /// </summary>
 public record SeriesNumbering(string Mode, IReadOnlyList<NumberedEpisode> Episodes);
 
+/// <summary>
+/// A series' episodes paired with a show's table: the numbering, how the pairing was
+/// decided, and the marker for each season/episode slot that matched.
+/// </summary>
+public record EpisodeMarkerMatch(
+    SeriesNumbering Numbering,
+    AnimeEpisodeMatchResult Match,
+    IReadOnlyDictionary<(int Season, int Index), AnimeMarkerEpisode> BySlot);
+
 /// <summary>What the client gets back for one series.</summary>
 public class SeriesMarkerResult
 {
@@ -647,6 +629,9 @@ public class SeriesMarkerResult
 
     /// <summary>True when the series matched a show whose table hasnt been fetched yet.</summary>
     public bool Pending { get; set; }
+
+    /// <summary>How the episodes were paired with the table: "number" or "airdate".</summary>
+    public string? MatchMode { get; set; }
 
     /// <summary>
     /// True when the recap pass has run for this show. When false, an episode's recap flag

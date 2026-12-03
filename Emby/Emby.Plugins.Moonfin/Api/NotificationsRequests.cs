@@ -28,6 +28,10 @@ namespace Emby.Plugins.Moonfin.Api
         public System.IO.Stream RequestStream { get; set; } = null!;
     }
 
+    [Route("/Moonfin/Notifications/Test", "POST")]
+    [Authenticated]
+    public class TestNotificationRequest : IReturn<object> { }
+
     [Route("/Moonfin/Notifications/WebhookInfo", "GET")]
     [Authenticated(Roles = "Admin")]
     public class GetWebhookInfoRequest : IReturn<object> { }
@@ -39,7 +43,6 @@ namespace Emby.Plugins.Moonfin.Api
     // Inbound Seerr webhook. Seerr posts this with no Emby token, so the route has to answer
     // without one and the shared secret below is what vouches for the caller.
     [Route("/Moonfin/Seerr/Webhook", "POST")]
-    [Route("/Moonfin/Jellyseerr/Webhook", "POST")]
     [Unauthenticated]
     public class SeerrWebhookRequest : IReturn<object>, IRequiresRequestStream
     {

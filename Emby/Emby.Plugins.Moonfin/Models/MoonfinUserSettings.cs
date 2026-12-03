@@ -40,10 +40,6 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("seerrEnabled")] public bool? SeerrEnabled { get; set; }
         [JsonPropertyName("seerrApiKey")] public string? SeerrApiKey { get; set; }
         [JsonPropertyName("seerrRows")] public SeerrRowsConfig? SeerrRows { get; set; }
-        // Legacy jellyseerr* aliases so pre-rename payloads still deserialize.
-        [JsonPropertyName("jellyseerrEnabled")] public bool? JellyseerrEnabledCompat { get => SeerrEnabled; set { if (value != null) { SeerrEnabled = value; } } }
-        [JsonPropertyName("jellyseerrApiKey")] public string? JellyseerrApiKeyCompat { get => SeerrApiKey; set { if (value != null) { SeerrApiKey = value; } } }
-        [JsonPropertyName("jellyseerrRows")] public SeerrRowsConfig? JellyseerrRowsCompat { get => SeerrRows; set { if (value != null) { SeerrRows = value; } } }
         [JsonPropertyName("mdblistEnabled")] public bool? MdblistEnabled { get; set; }
         [JsonPropertyName("mdblistApiKey")] public string? MdblistApiKey { get; set; }
         [JsonPropertyName("mdblistRatingSources")] public List<string>? MdblistRatingSources { get; set; }
@@ -80,7 +76,6 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("mediaBarLibraryIds")] public List<string>? MediaBarLibraryIds { get; set; }
         [JsonPropertyName("mediaBarExcludedGenres")] public List<string>? MediaBarExcludedGenres { get; set; }
         [JsonPropertyName("seasonalSurprise")] public string? SeasonalSurprise { get; set; }
-        [JsonPropertyName("backdropEnabled")] public bool? BackdropEnabled { get; set; }
         [JsonPropertyName("homeRowsImageTypeOverride")] public bool? HomeRowsImageTypeOverride { get; set; }
         [JsonPropertyName("homeRowsImageType")] public string? HomeRowsImageType { get; set; }
         [JsonPropertyName("detailsScreenBlur")] public string? DetailsScreenBlur { get; set; }

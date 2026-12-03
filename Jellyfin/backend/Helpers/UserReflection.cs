@@ -1,5 +1,7 @@
+using System.Collections;
 using System.Reflection;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Model.Dto;
 
 namespace Moonfin.Server.Helpers;
 
@@ -14,6 +16,10 @@ internal static class UserReflection
     private static readonly MethodInfo? GetUserById = UserManagerType?.GetMethod("GetUserById", [typeof(Guid)]);
     private static readonly MethodInfo? SetUser = typeof(InternalItemsQuery).GetMethod("SetUser", BindingFlags.Public | BindingFlags.Instance);
     private static readonly PropertyInfo? UserProperty = typeof(InternalItemsQuery).GetProperty(nameof(InternalItemsQuery.User), BindingFlags.Public | BindingFlags.Instance);
+    // Matched on its one parameter, so a future overload can't make the lookup throw for every caller here.
+    private static readonly MethodInfo? IsVisibleStandalone = typeof(BaseItem)
+        .GetMethods(BindingFlags.Public | BindingFlags.Instance)
+        .FirstOrDefault(m => m.Name == nameof(BaseItem.IsVisibleStandalone) && m.GetParameters().Length == 1);
 
     // IsVisible grew a skipAllowedTagsCheck parameter in 10.11, so any overload whose extra
     // parameters are booleans is taken and those are passed as false.
@@ -34,8 +40,67 @@ internal static class UserReflection
         return userManager == null ? null : GetUserById.Invoke(userManager, [userId]);
     }
 
+    /// <summary>Whether this server's user manager can be asked for a user by id, so a null from <see cref="ResolveUser"/> means there is no such user.</summary>
+    public static bool CanResolveUsers(IServiceProvider services) =>
+        GetUserById != null && UserManager(services) != null;
+
+    private static readonly MethodInfo? GetUserDtoMethod = UserManagerType?
+        .GetMethods()
+        .Where(m => m.Name == "GetUserDto" && typeof(UserDto).IsAssignableFrom(m.ReturnType))
+        .OrderBy(m => m.GetParameters().Length)
+        .FirstOrDefault();
+
+    /// <summary>A user as the DTO, which kept its shape across versions, or null when it can't be built.</summary>
+    public static UserDto? ToDto(IServiceProvider services, object user)
+    {
+        var userManager = UserManager(services);
+        if (userManager == null || GetUserDtoMethod == null)
+        {
+            return null;
+        }
+
+        var args = new object?[GetUserDtoMethod.GetParameters().Length];
+        args[0] = user;
+        return GetUserDtoMethod.Invoke(userManager, args) as UserDto;
+    }
+
     public static object? UserManager(IServiceProvider services) =>
         UserManagerType == null ? null : services.GetService(UserManagerType);
+
+    // The user manager's list of users was the Users property up to 10.11 and is the GetUsers()
+    // method from 12.2, which dropped the property.
+    private static readonly Func<object, IEnumerable?>? ListUsers = UserListBinding(UserManagerType);
+
+    /// <summary>
+    /// Every user on the server, as Jellyfin's User objects, or null when this server's user
+    /// manager has neither way of listing them.
+    /// </summary>
+    public static IEnumerable? AllUsers(IServiceProvider services)
+    {
+        var userManager = UserManager(services);
+        return userManager == null || ListUsers == null ? null : ListUsers(userManager);
+    }
+
+    /// <summary>
+    /// How to list the users on a user manager of <paramref name="managerType"/>: its GetUsers()
+    /// method when it has one, else its Users property, else null.
+    /// </summary>
+    internal static Func<object, IEnumerable?>? UserListBinding(Type? managerType)
+    {
+        var method = managerType?.GetMethod("GetUsers", Type.EmptyTypes);
+        if (method != null && typeof(IEnumerable).IsAssignableFrom(method.ReturnType))
+        {
+            return manager => method.Invoke(manager, null) as IEnumerable;
+        }
+
+        var property = managerType?.GetProperty("Users");
+        if (property != null && typeof(IEnumerable).IsAssignableFrom(property.PropertyType))
+        {
+            return manager => property.GetValue(manager) as IEnumerable;
+        }
+
+        return null;
+    }
 
     /// <summary>Applies the user's parental limits and blocked tags to the query.</summary>
     public static bool ApplyUser(InternalItemsQuery query, object user)
@@ -79,6 +144,24 @@ internal static class UserReflection
         try
         {
             return IsVisible.Invoke(item, args) is true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Includes parent and library access checks. Fails closed across server versions.</summary>
+    public static bool IsVisibleStandaloneTo(BaseItem item, object user)
+    {
+        if (IsVisibleStandalone == null || !IsVisibleStandalone.GetParameters()[0].ParameterType.IsInstanceOfType(user))
+        {
+            return false;
+        }
+
+        try
+        {
+            return IsVisibleStandalone.Invoke(item, [user]) is true;
         }
         catch
         {

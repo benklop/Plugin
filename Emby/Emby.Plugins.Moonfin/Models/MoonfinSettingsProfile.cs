@@ -11,13 +11,10 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("seerrBlockNsfw")] public bool? SeerrBlockNsfw { get; set; }
         [JsonPropertyName("seerrShowMissingCollectionItems")] public bool? SeerrShowMissingCollectionItems { get; set; }
         [JsonPropertyName("showSeerrAvailabilityBadges")] public bool? ShowSeerrAvailabilityBadges { get; set; }
+        [JsonPropertyName("seerrBadgeStyle")] public string? SeerrBadgeStyle { get; set; }
         [JsonPropertyName("showBookDiscoverTab")] public bool? ShowBookDiscoverTab { get; set; }
+        [JsonPropertyName("bookFoldersAsSeries")] public bool? BookFoldersAsSeries { get; set; }
         [JsonPropertyName("seerrRows")] public SeerrRowsConfig? SeerrRows { get; set; }
-        // Legacy jellyseerr* aliases: read old payloads and keep serializing the old keys for un-migrated clients.
-        [JsonPropertyName("jellyseerrEnabled")] public bool? JellyseerrEnabledCompat { get => SeerrEnabled; set { if (value != null) { SeerrEnabled = value; } } }
-        [JsonPropertyName("jellyseerrApiKey")] public string? JellyseerrApiKeyCompat { get => SeerrApiKey; set { if (value != null) { SeerrApiKey = value; } } }
-        [JsonPropertyName("jellyseerrBlockNsfw")] public bool? JellyseerrBlockNsfwCompat { get => SeerrBlockNsfw; set { if (value != null) { SeerrBlockNsfw = value; } } }
-        [JsonPropertyName("jellyseerrRows")] public SeerrRowsConfig? JellyseerrRowsCompat { get => SeerrRows; set { if (value != null) { SeerrRows = value; } } }
         [JsonPropertyName("mdblistEnabled")] public bool? MdblistEnabled { get; set; }
         [JsonPropertyName("mdblistApiKey")] public string? MdblistApiKey { get; set; }
         [JsonPropertyName("mdblistRatingSources")] public List<string>? MdblistRatingSources { get; set; }
@@ -25,6 +22,15 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("mdblistShowRatingBadges")] public bool? MdblistShowRatingBadges { get; set; }
         [JsonPropertyName("tmdbApiKey")] public string? TmdbApiKey { get; set; }
         [JsonPropertyName("tmdbEpisodeRatingsEnabled")] public bool? TmdbEpisodeRatingsEnabled { get; set; }
+        [JsonPropertyName("homeRowsMdblistEnabled")] public bool? HomeRowsMdblistEnabled { get; set; }
+        [JsonPropertyName("homeRowsMdblistRatingSources")] public List<string>? HomeRowsMdblistRatingSources { get; set; }
+        [JsonPropertyName("homeRowsTmdbEpisodeRatingsEnabled")] public bool? HomeRowsTmdbEpisodeRatingsEnabled { get; set; }
+        [JsonPropertyName("homeRowsMdblistShowRatingNames")] public bool? HomeRowsMdblistShowRatingNames { get; set; }
+        [JsonPropertyName("homeRowsMdblistShowRatingBadges")] public bool? HomeRowsMdblistShowRatingBadges { get; set; }
+        [JsonPropertyName("mediaBarMdblistEnabled")] public bool? MediaBarMdblistEnabled { get; set; }
+        [JsonPropertyName("mediaBarMdblistRatingSources")] public List<string>? MediaBarMdblistRatingSources { get; set; }
+        [JsonPropertyName("mediaBarMdblistShowRatingNames")] public bool? MediaBarMdblistShowRatingNames { get; set; }
+        [JsonPropertyName("mediaBarMdblistShowRatingBadges")] public bool? MediaBarMdblistShowRatingBadges { get; set; }
         [JsonPropertyName("detailsBackdropOpacity")] public int? DetailsBackdropOpacity { get; set; }
         [JsonPropertyName("detailsBackdropBlur")] public int? DetailsBackdropBlur { get; set; }
         [JsonPropertyName("navbarPosition")] public string? NavbarPosition { get; set; }
@@ -35,6 +41,7 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("customThemeId")] public string? CustomThemeId { get; set; }
         [JsonPropertyName("oledMode")] public string? OledMode { get; set; }
         [JsonPropertyName("watchedIndicator")] public string? WatchedIndicator { get; set; }
+        [JsonPropertyName("showPosterLabels")] public bool? ShowPosterLabels { get; set; }
         [JsonPropertyName("cardFocusExpansion")] public bool? CardFocusExpansion { get; set; }
         [JsonPropertyName("showShuffleButton")] public bool? ShowShuffleButton { get; set; }
         [JsonPropertyName("showGenresButton")] public bool? ShowGenresButton { get; set; }
@@ -42,10 +49,13 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("showCastButton")] public bool? ShowCastButton { get; set; }
         [JsonPropertyName("showSyncPlayButton")] public bool? ShowSyncPlayButton { get; set; }
         [JsonPropertyName("showLibrariesInToolbar")] public bool? ShowLibrariesInToolbar { get; set; }
+        [JsonPropertyName("showLibrariesIndividually")] public bool? ShowLibrariesIndividually { get; set; }
         [JsonPropertyName("shuffleContentType")] public string? ShuffleContentType { get; set; }
         [JsonPropertyName("mergeContinueWatchingNextUp")] public bool? MergeContinueWatchingNextUp { get; set; }
+        [JsonPropertyName("continueWatchingDefaultAction")] public string? ContinueWatchingDefaultAction { get; set; }
         [JsonPropertyName("nextUpMaxDays")] public int? NextUpMaxDays { get; set; }
         [JsonPropertyName("enableMultiServerLibraries")] public bool? EnableMultiServerLibraries { get; set; }
+        [JsonPropertyName("mergeLibrariesByType")] public bool? MergeLibrariesByType { get; set; }
         [JsonPropertyName("enableFolderView")] public bool? EnableFolderView { get; set; }
         [JsonPropertyName("useDetailedSubHeadings")] public bool? UseDetailedSubHeadings { get; set; }
         [JsonPropertyName("confirmExit")] public bool? ConfirmExit { get; set; }
@@ -55,22 +65,41 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("mediaBarOverlayColor")] public string? MediaBarOverlayColor { get; set; }
         [JsonPropertyName("mediaBarAutoAdvance")] public bool? MediaBarAutoAdvance { get; set; }
         [JsonPropertyName("mediaBarIntervalMs")] public int? MediaBarIntervalMs { get; set; }
+        [JsonPropertyName("mediaBarRowPeek")] public bool? MediaBarRowPeek { get; set; }
         [JsonPropertyName("mediaBarTrailerPreview")] public bool? MediaBarTrailerPreview { get; set; }
         [JsonPropertyName("mediaBarTrailerAudio")] public bool? MediaBarTrailerAudio { get; set; }
+        [JsonPropertyName("trailerVolume")] public int? TrailerVolume { get; set; }
         [JsonPropertyName("episodePreviewEnabled")] public bool? EpisodePreviewEnabled { get; set; }
+        [JsonPropertyName("mediaPreviewMode")] public string? MediaPreviewMode { get; set; }
         [JsonPropertyName("previewAudioEnabled")] public bool? PreviewAudioEnabled { get; set; }
+        [JsonPropertyName("previewVolume")] public int? PreviewVolume { get; set; }
         [JsonPropertyName("mediaBarSourceType")] public string? MediaBarSourceType { get; set; }
+        [JsonPropertyName("mediaBarSortOrder")] public string? MediaBarSortOrder { get; set; }
+        [JsonPropertyName("mediaBarNewReleaseBanner")] public bool? MediaBarNewReleaseBanner { get; set; }
+        [JsonPropertyName("mediaBarNewReleaseDays")] public int? MediaBarNewReleaseDays { get; set; }
+        [JsonPropertyName("mediaBarNewReleaseKinds")] public string? MediaBarNewReleaseKinds { get; set; }
+        [JsonPropertyName("mediaBarNewMovieDays")] public int? MediaBarNewMovieDays { get; set; }
+        [JsonPropertyName("mediaBarNewMovieDetail")] public bool? MediaBarNewMovieDetail { get; set; }
+        [JsonPropertyName("mediaBarFollowedFirst")] public bool? MediaBarFollowedFirst { get; set; }
         [JsonPropertyName("mediaBarCollectionIds")] public List<string>? MediaBarCollectionIds { get; set; }
         [JsonPropertyName("mediaBarLibraryIds")] public List<string>? MediaBarLibraryIds { get; set; }
         [JsonPropertyName("mediaBarExcludedGenres")] public List<string>? MediaBarExcludedGenres { get; set; }
+        [JsonPropertyName("mediaBarExternalLists")] public List<string>? MediaBarExternalLists { get; set; }
         [JsonPropertyName("seasonalSurprise")] public string? SeasonalSurprise { get; set; }
         [JsonPropertyName("seasonalDensity")] public string? SeasonalDensity { get; set; }
+        [JsonPropertyName("seasonalFollower")] public bool? SeasonalFollower { get; set; }
         [JsonPropertyName("seasonalRowEnabled")] public bool? SeasonalRowEnabled { get; set; }
         /// <summary>"auto", an ISO alpha-2 code, or "other".</summary>
         [JsonPropertyName("seasonalRowCountry")] public string? SeasonalRowCountry { get; set; }
         /// <summary>Holiday ids the user switched off.</summary>
         [JsonPropertyName("seasonalRowHiddenHolidays")] public List<string>? SeasonalRowHiddenHolidays { get; set; }
-        [JsonPropertyName("backdropEnabled")] public bool? BackdropEnabled { get; set; }
+        [JsonPropertyName("seasonalRowAllYear")] public bool? SeasonalRowAllYear { get; set; }
+        [JsonPropertyName("homeBackdropEnabled")] public bool? HomeBackdropEnabled { get; set; }
+        [JsonPropertyName("homeBackdropStyle")] public string? HomeBackdropStyle { get; set; }
+        [JsonPropertyName("detailsBackdropEnabled")] public bool? DetailsBackdropEnabled { get; set; }
+        [JsonPropertyName("detailsBackdropSize")] public string? DetailsBackdropSize { get; set; }
+        [JsonPropertyName("detailsBackdropShuffle")] public bool? DetailsBackdropShuffle { get; set; }
+        [JsonPropertyName("detailsBackdropIntervalMs")] public int? DetailsBackdropIntervalMs { get; set; }
         [JsonPropertyName("homeRowsImageTypeOverride")] public bool? HomeRowsImageTypeOverride { get; set; }
         [JsonPropertyName("homeRowsStyle")] public string? HomeRowsStyle { get; set; }
         [JsonPropertyName("modernCardsOnMyMediaRow")] public bool? ModernCardsOnMyMediaRow { get; set; }
@@ -107,9 +136,13 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("genresRowItemFilter")] public string? GenresRowItemFilter { get; set; }
         [JsonPropertyName("navbarAlwaysExpanded")] public bool? NavbarAlwaysExpanded { get; set; }
         [JsonPropertyName("bottomNavbarStyle")] public string? BottomNavbarStyle { get; set; }
+        [JsonPropertyName("topNavbarStyle")] public string? TopNavbarStyle { get; set; }
+        [JsonPropertyName("sidebarStyle")] public string? SidebarStyle { get; set; }
         [JsonPropertyName("bottomNavbarTabs")] public List<string>? BottomNavbarTabs { get; set; }
         [JsonPropertyName("mediaBarTrailerCaptions")] public bool? MediaBarTrailerCaptions { get; set; }
         [JsonPropertyName("detailScreenStyle")] public string? DetailScreenStyle { get; set; }
+        [JsonPropertyName("detailOriginalTitleMode")] public string? DetailOriginalTitleMode { get; set; }
+        [JsonPropertyName("libraryOriginalTitleMode")] public string? LibraryOriginalTitleMode { get; set; }
         [JsonPropertyName("libraryStyle")] public string? LibraryStyle { get; set; }
         [JsonPropertyName("bookLibraryStyle")] public string? BookLibraryStyle { get; set; }
         [JsonPropertyName("musicLibraryStyle")] public string? MusicLibraryStyle { get; set; }
@@ -138,10 +171,18 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("mediaBarContentType")] public string? MediaBarContentType { get; set; }
 
         [JsonPropertyName("detailShowTechnicalDetails")] public bool? DetailShowTechnicalDetails { get; set; }
+        [JsonPropertyName("detailShowFullDate")] public bool? DetailShowFullDate { get; set; }
         [JsonPropertyName("detailTrailersExternal")] public bool? DetailTrailersExternal { get; set; }
         [JsonPropertyName("hideDetailsMediaDescription")] public bool? HideDetailsMediaDescription { get; set; }
+        [JsonPropertyName("hideDetailsMediaDescriptionMovie")] public bool? HideDetailsMediaDescriptionMovie { get; set; }
+        [JsonPropertyName("hideDetailsMediaDescriptionShow")] public bool? HideDetailsMediaDescriptionShow { get; set; }
+        [JsonPropertyName("hideDetailsMediaDescriptionSeason")] public bool? HideDetailsMediaDescriptionSeason { get; set; }
+        [JsonPropertyName("hideDetailsMediaDescriptionEpisode")] public bool? HideDetailsMediaDescriptionEpisode { get; set; }
+        [JsonPropertyName("hideDetailsMediaDescriptionBoxSet")] public bool? HideDetailsMediaDescriptionBoxSet { get; set; }
         [JsonPropertyName("detailUseSeriesThumbnails")] public bool? DetailUseSeriesThumbnails { get; set; }
         [JsonPropertyName("hideHomeMediaDescription")] public bool? HideHomeMediaDescription { get; set; }
+        [JsonPropertyName("hideHomeWatchProgress")] public bool? HideHomeWatchProgress { get; set; }
+        [JsonPropertyName("hideHomeUnwatchedCount")] public bool? HideHomeUnwatchedCount { get; set; }
         [JsonPropertyName("recommendationSystemSource")] public string? RecommendationSystemSource { get; set; }
         [JsonPropertyName("recommendationsApplyParentalRatingCap")] public bool? RecommendationsApplyParentalRatingCap { get; set; }
 
@@ -151,6 +192,8 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("screensaverMode")] public string? ScreensaverMode { get; set; }
         [JsonPropertyName("screensaverTimeout")] public string? ScreensaverTimeout { get; set; }
         [JsonPropertyName("screensaverDimming")] public int? ScreensaverDimming { get; set; }
+        [JsonPropertyName("screensaverDuringAudio")] public bool? ScreensaverDuringAudio { get; set; }
+        [JsonPropertyName("sleepAfterIdle")] public int? SleepAfterIdle { get; set; }
         [JsonPropertyName("screensaverClockMode")] public string? ScreensaverClockMode { get; set; }
         [JsonPropertyName("screensaverMaxAgeRating")] public string? ScreensaverMaxAgeRating { get; set; }
         [JsonPropertyName("screensaverRequireRating")] public bool? ScreensaverRequireRating { get; set; }
@@ -182,6 +225,12 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("subtitlesTextSize")] public double? SubtitlesTextSize { get; set; }
         [JsonPropertyName("subtitlesOffsetPosition")] public double? SubtitlesOffsetPosition { get; set; }
         [JsonPropertyName("subtitlesTextWeight")] public int? SubtitlesTextWeight { get; set; }
+        [JsonPropertyName("subtitlesStrokeWidth")] public int? SubtitlesStrokeWidth { get; set; }
+        [JsonPropertyName("subtitlesShadow")] public bool? SubtitlesShadow { get; set; }
+        [JsonPropertyName("subtitlesShadowIntensity")] public int? SubtitlesShadowIntensity { get; set; }
+        [JsonPropertyName("subtitlesShadowOffset")] public int? SubtitlesShadowOffset { get; set; }
+        [JsonPropertyName("subtitlesShadowBlur")] public int? SubtitlesShadowBlur { get; set; }
+        [JsonPropertyName("subtitlesFont")] public string? SubtitlesFont { get; set; }
         [JsonPropertyName("subtitlesHdrSeparate")] public bool? SubtitlesHdrSeparate { get; set; }
         [JsonPropertyName("subtitlesHdrTextColor")] public string? SubtitlesHdrTextColor { get; set; }
         [JsonPropertyName("subtitlesHdrTextStrokeColor")] public string? SubtitlesHdrTextStrokeColor { get; set; }
@@ -203,6 +252,8 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("unpauseRewindDuration")] public int? UnpauseRewindDuration { get; set; }
         [JsonPropertyName("skipBackLength")] public int? SkipBackLength { get; set; }
         [JsonPropertyName("skipForwardLength")] public int? SkipForwardLength { get; set; }
+        [JsonPropertyName("controlsHideDelay")] public int? ControlsHideDelay { get; set; }
+        [JsonPropertyName("hdrControlsDimming")] public int? HdrControlsDimming { get; set; }
         [JsonPropertyName("osdLockEnabled")] public bool? OsdLockEnabled { get; set; }
         [JsonPropertyName("showChapterMarkers")] public bool? ShowChapterMarkers { get; set; }
         [JsonPropertyName("detailButtonOrderTv")] public List<string>? DetailButtonOrderTv { get; set; }
@@ -231,6 +282,7 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("maxBitrate")] public string? MaxBitrate { get; set; }
         [JsonPropertyName("maxVideoResolution")] public string? MaxVideoResolution { get; set; }
         [JsonPropertyName("cinemaModeEnabled")] public bool? CinemaModeEnabled { get; set; }
+        [JsonPropertyName("cinemaModeSkipEnabled")] public bool? CinemaModeSkipEnabled { get; set; }
         [JsonPropertyName("mediaSegmentActions")] public string? MediaSegmentActions { get; set; }
         [JsonPropertyName("mediaSegmentCountdown")] public string? MediaSegmentCountdown { get; set; }
         [JsonPropertyName("autoplayNextEpisode")] public bool? AutoplayNextEpisode { get; set; }
@@ -254,6 +306,11 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("syncPlayMinDelaySkipToSync")] public double? SyncPlayMinDelaySkipToSync { get; set; }
         [JsonPropertyName("syncPlayExtraTimeOffset")] public double? SyncPlayExtraTimeOffset { get; set; }
 
+        // Watch Parties. syncPlayEnabled above is their master toggle. watchPartyService only means something on Jellyfin.
+        [JsonPropertyName("watchPartyService")] public string? WatchPartyService { get; set; }
+        [JsonPropertyName("watchPartyChatOverlay")] public bool? WatchPartyChatOverlay { get; set; }
+        [JsonPropertyName("watchPartyAlerts")] public bool? WatchPartyAlerts { get; set; }
+
         // Downloads. Paths and concurrency stay device local, the behaviour toggles sync.
         [JsonPropertyName("defaultDownloadQuality")] public string? DefaultDownloadQuality { get; set; }
         [JsonPropertyName("downloadWifiOnly")] public bool? DownloadWifiOnly { get; set; }
@@ -264,7 +321,6 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("imdbMostPopularMoviesEnabled")] public bool? ImdbMostPopularMoviesEnabled { get; set; }
         [JsonPropertyName("imdbMostPopularTvShowsEnabled")] public bool? ImdbMostPopularTvShowsEnabled { get; set; }
         [JsonPropertyName("imdbLowestRatedMoviesEnabled")] public bool? ImdbLowestRatedMoviesEnabled { get; set; }
-        [JsonPropertyName("imdbTopEnglishMoviesEnabled")] public bool? ImdbTopEnglishMoviesEnabled { get; set; }
         [JsonPropertyName("tmdbPopularMoviesEnabled")] public bool? TmdbPopularMoviesEnabled { get; set; }
         [JsonPropertyName("tmdbTopRatedMoviesEnabled")] public bool? TmdbTopRatedMoviesEnabled { get; set; }
         [JsonPropertyName("tmdbNowPlayingMoviesEnabled")] public bool? TmdbNowPlayingMoviesEnabled { get; set; }
@@ -278,15 +334,36 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("tmdbTrendingTvDailyEnabled")] public bool? TmdbTrendingTvDailyEnabled { get; set; }
         [JsonPropertyName("tmdbTrendingTvWeeklyEnabled")] public bool? TmdbTrendingTvWeeklyEnabled { get; set; }
         [JsonPropertyName("tmdbTrendingAllWeeklyEnabled")] public bool? TmdbTrendingAllWeeklyEnabled { get; set; }
+        [JsonPropertyName("mdblistWatchingNowEnabled")] public bool? MdblistWatchingNowEnabled { get; set; }
         [JsonPropertyName("mergeRadarrSonarrCalendars")] public bool? MergeRadarrSonarrCalendars { get; set; }
         [JsonPropertyName("enableRadarrCalendar")] public bool? EnableRadarrCalendar { get; set; }
         [JsonPropertyName("radarrCalendarShowCinema")] public bool? RadarrCalendarShowCinema { get; set; }
         [JsonPropertyName("radarrCalendarShowDigital")] public bool? RadarrCalendarShowDigital { get; set; }
         [JsonPropertyName("radarrCalendarShowPhysical")] public bool? RadarrCalendarShowPhysical { get; set; }
         [JsonPropertyName("radarrCalendarShowDate")] public bool? RadarrCalendarShowDate { get; set; }
+        [JsonPropertyName("radarrCalendarHideDownloaded")] public bool? RadarrCalendarHideDownloaded { get; set; }
         [JsonPropertyName("enableSonarrCalendar")] public bool? EnableSonarrCalendar { get; set; }
         [JsonPropertyName("sonarrCalendarShowEpisodeInfo")] public bool? SonarrCalendarShowEpisodeInfo { get; set; }
         [JsonPropertyName("sonarrCalendarShowDate")] public bool? SonarrCalendarShowDate { get; set; }
+        [JsonPropertyName("sonarrCalendarHideDownloaded")] public bool? SonarrCalendarHideDownloaded { get; set; }
+        [JsonPropertyName("showCalendarButton")] public bool? ShowCalendarButton { get; set; }
+        [JsonPropertyName("calendarStyle")] public string? CalendarStyle { get; set; }
+        [JsonPropertyName("calendarWeekStart")] public string? CalendarWeekStart { get; set; }
+        [JsonPropertyName("calendarScope")] public string? CalendarScope { get; set; }
+        [JsonPropertyName("calendarShowEpisodes")] public bool? CalendarShowEpisodes { get; set; }
+        [JsonPropertyName("calendarShowMovies")] public bool? CalendarShowMovies { get; set; }
+        [JsonPropertyName("calendarLibraryIds")] public List<string>? CalendarLibraryIds { get; set; }
+        [JsonPropertyName("calendarIncludeUnmonitored")] public bool? CalendarIncludeUnmonitored { get; set; }
+        [JsonPropertyName("calendarShowSpecials")] public bool? CalendarShowSpecials { get; set; }
+        [JsonPropertyName("calendarShowBadges")] public bool? CalendarShowBadges { get; set; }
+        [JsonPropertyName("calendarColorBy")] public string? CalendarColorBy { get; set; }
+        [JsonPropertyName("calendarImageType")] public string? CalendarImageType { get; set; }
+        [JsonPropertyName("calendarSpoilerSafe")] public bool? CalendarSpoilerSafe { get; set; }
+        [JsonPropertyName("calendarSelectAction")] public string? CalendarSelectAction { get; set; }
+        [JsonPropertyName("calendarRequestButton")] public bool? CalendarRequestButton { get; set; }
+        [JsonPropertyName("calendarReminders")] public bool? CalendarReminders { get; set; }
+        [JsonPropertyName("calendarRowSeeAll")] public bool? CalendarRowSeeAll { get; set; }
+        [JsonPropertyName("showNextAirDate")] public bool? ShowNextAirDate { get; set; }
         [JsonPropertyName("libraryPosterSize")] public string? LibraryPosterSize { get; set; }
         [JsonPropertyName("playlistPosterSize")] public string? PlaylistPosterSize { get; set; }
         [JsonPropertyName("audioSortOption")] public string? AudioSortOption { get; set; }
@@ -305,11 +382,20 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("allGenresImageType")] public string? AllGenresImageType { get; set; }
         [JsonPropertyName("groupItemsIntoCollections")] public bool? GroupItemsIntoCollections { get; set; }
         [JsonPropertyName("showMediaDetailsOnLibraryPage")] public bool? ShowMediaDetailsOnLibraryPage { get; set; }
+        [JsonPropertyName("libraryCardTitles")] public bool? LibraryCardTitles { get; set; }
         [JsonPropertyName("hideBackdropsInLibraries")] public bool? HideBackdropsInLibraries { get; set; }
+        [JsonPropertyName("hideLibraryWatchProgress")] public bool? HideLibraryWatchProgress { get; set; }
+        [JsonPropertyName("hideLibraryUnwatchedCount")] public bool? HideLibraryUnwatchedCount { get; set; }
         [JsonPropertyName("playlistsRowSortBy")] public string? PlaylistsRowSortBy { get; set; }
         [JsonPropertyName("playlistsRowSortOrder")] public string? PlaylistsRowSortOrder { get; set; }
         [JsonPropertyName("audioRowsSortBy")] public string? AudioRowsSortBy { get; set; }
         [JsonPropertyName("audioRowsSortOrder")] public string? AudioRowsSortOrder { get; set; }
+        [JsonPropertyName("imdbRowsSortBy")] public string? ImdbRowsSortBy { get; set; }
+        [JsonPropertyName("imdbRowsSortOrder")] public string? ImdbRowsSortOrder { get; set; }
+        [JsonPropertyName("tmdbRowsSortBy")] public string? TmdbRowsSortBy { get; set; }
+        [JsonPropertyName("tmdbRowsSortOrder")] public string? TmdbRowsSortOrder { get; set; }
+        [JsonPropertyName("seerrRowsSortBy")] public string? SeerrRowsSortBy { get; set; }
+        [JsonPropertyName("seerrRowsSortOrder")] public string? SeerrRowsSortOrder { get; set; }
         [JsonPropertyName("displayStudiosRows")] public bool? DisplayStudiosRows { get; set; }
         [JsonPropertyName("studiosRowSortBy")] public string? StudiosRowSortBy { get; set; }
         [JsonPropertyName("studiosRowSortOrder")] public string? StudiosRowSortOrder { get; set; }
@@ -320,6 +406,7 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("mediaSegmentAutoHide")] public string? MediaSegmentAutoHide { get; set; }
         [JsonPropertyName("mediaTypeBadgeBehavior")] public string? MediaTypeBadgeBehavior { get; set; }
         [JsonPropertyName("personalRatingStyle")] public string? PersonalRatingStyle { get; set; }
+        [JsonPropertyName("personalRatingIntervals")] public int? PersonalRatingIntervals { get; set; }
         [JsonPropertyName("epgMobileView")] public string? EpgMobileView { get; set; }
         [JsonPropertyName("sinceYouWatched1Enabled")] public bool? SinceYouWatched1Enabled { get; set; }
         [JsonPropertyName("sinceYouWatched2Enabled")] public bool? SinceYouWatched2Enabled { get; set; }
@@ -335,8 +422,10 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("glassQuality")] public string? GlassQuality { get; set; }
         [JsonPropertyName("desktopUiScale")] public string? DesktopUiScale { get; set; }
         [JsonPropertyName("preferSystemImeKeyboard")] public bool? PreferSystemImeKeyboard { get; set; }
+        [JsonPropertyName("keyboardStyle")] public string? KeyboardStyle { get; set; }
         [JsonPropertyName("clockBehavior")] public string? ClockBehavior { get; set; }
         [JsonPropertyName("use24HourClock")] public bool? Use24HourClock { get; set; }
+        [JsonPropertyName("dateFormat")] public string? DateFormat { get; set; }
         [JsonPropertyName("homeRowInfoOverlay")] public bool? HomeRowInfoOverlay { get; set; }
         [JsonPropertyName("showSeerrButton")] public bool? ShowSeerrButton { get; set; }
         [JsonPropertyName("showLiveTvButton")] public bool? ShowLiveTvButton { get; set; }
@@ -354,6 +443,7 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("playbackTimeBelowCenter")] public string? PlaybackTimeBelowCenter { get; set; }
         [JsonPropertyName("playbackTimeBelowRight")] public string? PlaybackTimeBelowRight { get; set; }
         [JsonPropertyName("collectionsRowShowEpisodes")] public bool? CollectionsRowShowEpisodes { get; set; }
+        [JsonPropertyName("hideWatchedInRecentRows")] public bool? HideWatchedInRecentRows { get; set; }
         [JsonPropertyName("mergeRecentRowsByType")] public bool? MergeRecentRowsByType { get; set; }
         [JsonPropertyName("playlistsRowShowEpisodes")] public bool? PlaylistsRowShowEpisodes { get; set; }
         [JsonPropertyName("recentlyReleasedSeriesType")] public string? RecentlyReleasedSeriesType { get; set; }
@@ -362,6 +452,12 @@ namespace Emby.Plugins.Moonfin.Models
         [JsonPropertyName("loadingAnimationPosition")] public string? LoadingAnimationPosition { get; set; }
         [JsonPropertyName("loadingAnimationSpeed")] public string? LoadingAnimationSpeed { get; set; }
         [JsonPropertyName("showLoadingAnimationText")] public bool? ShowLoadingAnimationText { get; set; }
+        [JsonPropertyName("autoDownloadEnabled")] public bool? AutoDownloadEnabled { get; set; }
+        [JsonPropertyName("autoDownloadBackgroundRefresh")] public bool? AutoDownloadBackgroundRefresh { get; set; }
+        [JsonPropertyName("autoDownloadKeepUnwatched")] public int? AutoDownloadKeepUnwatched { get; set; }
+        [JsonPropertyName("autoDownloadDeleteAfterHours")] public int? AutoDownloadDeleteAfterHours { get; set; }
+        [JsonPropertyName("detailButtonsMaxVisible")] public int? DetailButtonsMaxVisible { get; set; }
+        [JsonPropertyName("playlistsGroupByType")] public bool? PlaylistsGroupByType { get; set; }
     }
 
     /// <summary>

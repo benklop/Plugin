@@ -27,25 +27,17 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("showSeerrAvailabilityBadges")]
     public bool? ShowSeerrAvailabilityBadges { get; set; }
 
+    [JsonPropertyName("seerrBadgeStyle")]
+    public string? SeerrBadgeStyle { get; set; }
+
     [JsonPropertyName("showBookDiscoverTab")]
     public bool? ShowBookDiscoverTab { get; set; }
 
+    [JsonPropertyName("bookFoldersAsSeries")]
+    public bool? BookFoldersAsSeries { get; set; }
+
     [JsonPropertyName("seerrRows")]
     public SeerrRowsConfig? SeerrRows { get; set; }
-
-    // Legacy jellyseerr* aliases: read old payloads and keep serializing the old keys so
-    // clients that haven't migrated to the seerr* keys keep working. Backed by the Seerr* props.
-    [JsonPropertyName("jellyseerrEnabled")]
-    public bool? JellyseerrEnabledCompat { get => SeerrEnabled; set { if (value != null) { SeerrEnabled = value; } } }
-
-    [JsonPropertyName("jellyseerrApiKey")]
-    public string? JellyseerrApiKeyCompat { get => SeerrApiKey; set { if (value != null) { SeerrApiKey = value; } } }
-
-    [JsonPropertyName("jellyseerrBlockNsfw")]
-    public bool? JellyseerrBlockNsfwCompat { get => SeerrBlockNsfw; set { if (value != null) { SeerrBlockNsfw = value; } } }
-
-    [JsonPropertyName("jellyseerrRows")]
-    public SeerrRowsConfig? JellyseerrRowsCompat { get => SeerrRows; set { if (value != null) { SeerrRows = value; } } }
 
     [JsonPropertyName("mdblistEnabled")]
     public bool? MdblistEnabled { get; set; }
@@ -68,6 +60,33 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("tmdbEpisodeRatingsEnabled")]
     public bool? TmdbEpisodeRatingsEnabled { get; set; }
 
+    [JsonPropertyName("homeRowsMdblistEnabled")]
+    public bool? HomeRowsMdblistEnabled { get; set; }
+
+    [JsonPropertyName("homeRowsMdblistRatingSources")]
+    public List<string>? HomeRowsMdblistRatingSources { get; set; }
+
+    [JsonPropertyName("homeRowsTmdbEpisodeRatingsEnabled")]
+    public bool? HomeRowsTmdbEpisodeRatingsEnabled { get; set; }
+
+    [JsonPropertyName("homeRowsMdblistShowRatingNames")]
+    public bool? HomeRowsMdblistShowRatingNames { get; set; }
+
+    [JsonPropertyName("homeRowsMdblistShowRatingBadges")]
+    public bool? HomeRowsMdblistShowRatingBadges { get; set; }
+
+    [JsonPropertyName("mediaBarMdblistEnabled")]
+    public bool? MediaBarMdblistEnabled { get; set; }
+
+    [JsonPropertyName("mediaBarMdblistRatingSources")]
+    public List<string>? MediaBarMdblistRatingSources { get; set; }
+
+    [JsonPropertyName("mediaBarMdblistShowRatingNames")]
+    public bool? MediaBarMdblistShowRatingNames { get; set; }
+
+    [JsonPropertyName("mediaBarMdblistShowRatingBadges")]
+    public bool? MediaBarMdblistShowRatingBadges { get; set; }
+
     [JsonPropertyName("detailsBackdropOpacity")]
     public int? DetailsBackdropOpacity { get; set; }
 
@@ -89,6 +108,12 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("bottomNavbarStyle")]
     public string? BottomNavbarStyle { get; set; }
 
+    [JsonPropertyName("topNavbarStyle")]
+    public string? TopNavbarStyle { get; set; }
+
+    [JsonPropertyName("sidebarStyle")]
+    public string? SidebarStyle { get; set; }
+
     // Up to three tab ids, empty lets the client pick them from the nav button toggles.
     [JsonPropertyName("bottomNavbarTabs")]
     public List<string>? BottomNavbarTabs { get; set; }
@@ -101,6 +126,12 @@ public class MoonfinSettingsProfile
 
     [JsonPropertyName("detailScreenStyle")]
     public string? DetailScreenStyle { get; set; }
+
+    [JsonPropertyName("detailOriginalTitleMode")]
+    public string? DetailOriginalTitleMode { get; set; }
+
+    [JsonPropertyName("libraryOriginalTitleMode")]
+    public string? LibraryOriginalTitleMode { get; set; }
 
     [JsonPropertyName("libraryStyle")]
     public string? LibraryStyle { get; set; }
@@ -126,6 +157,9 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("watchedIndicator")]
     public string? WatchedIndicator { get; set; }
 
+    [JsonPropertyName("showPosterLabels")]
+    public bool? ShowPosterLabels { get; set; }
+
     [JsonPropertyName("cardFocusExpansion")]
     public bool? CardFocusExpansion { get; set; }
 
@@ -147,17 +181,26 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("showLibrariesInToolbar")]
     public bool? ShowLibrariesInToolbar { get; set; }
 
+    [JsonPropertyName("showLibrariesIndividually")]
+    public bool? ShowLibrariesIndividually { get; set; }
+
     [JsonPropertyName("shuffleContentType")]
     public string? ShuffleContentType { get; set; }
 
     [JsonPropertyName("mergeContinueWatchingNextUp")]
     public bool? MergeContinueWatchingNextUp { get; set; }
 
+    [JsonPropertyName("continueWatchingDefaultAction")]
+    public string? ContinueWatchingDefaultAction { get; set; }
+
     [JsonPropertyName("nextUpMaxDays")]
     public int? NextUpMaxDays { get; set; }
 
     [JsonPropertyName("enableMultiServerLibraries")]
     public bool? EnableMultiServerLibraries { get; set; }
+
+    [JsonPropertyName("mergeLibrariesByType")]
+    public bool? MergeLibrariesByType { get; set; }
 
     [JsonPropertyName("enableFolderView")]
     public bool? EnableFolderView { get; set; }
@@ -186,20 +229,63 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("mediaBarIntervalMs")]
     public int? MediaBarIntervalMs { get; set; }
 
+    [JsonPropertyName("mediaBarRowPeek")]
+    public bool? MediaBarRowPeek { get; set; }
+
     [JsonPropertyName("mediaBarTrailerPreview")]
     public bool? MediaBarTrailerPreview { get; set; }
 
     [JsonPropertyName("mediaBarTrailerAudio")]
     public bool? MediaBarTrailerAudio { get; set; }
 
+    [JsonPropertyName("trailerVolume")]
+    public int? TrailerVolume { get; set; }
+
     [JsonPropertyName("episodePreviewEnabled")]
     public bool? EpisodePreviewEnabled { get; set; }
+
+    /// <summary>
+    /// What a focused home card plays when EpisodePreviewEnabled is on: media for a clip of the
+    /// title, trailer for its trailer. Off is written along with the switch turned off.
+    /// </summary>
+    [JsonPropertyName("mediaPreviewMode")]
+    public string? MediaPreviewMode { get; set; }
 
     [JsonPropertyName("previewAudioEnabled")]
     public bool? PreviewAudioEnabled { get; set; }
 
+    [JsonPropertyName("previewVolume")]
+    public int? PreviewVolume { get; set; }
+
     [JsonPropertyName("mediaBarSourceType")]
     public string? MediaBarSourceType { get; set; }
+
+    [JsonPropertyName("mediaBarSortOrder")]
+    public string? MediaBarSortOrder { get; set; }
+
+    [JsonPropertyName("mediaBarNewReleaseBanner")]
+    public bool? MediaBarNewReleaseBanner { get; set; }
+
+    [JsonPropertyName("mediaBarNewReleaseDays")]
+    public int? MediaBarNewReleaseDays { get; set; }
+
+    /// <summary>
+    /// Which labels the bar shows, comma separated: newSeries, newSeason, newEpisodes, newMovie.
+    /// </summary>
+    [JsonPropertyName("mediaBarNewReleaseKinds")]
+    public string? MediaBarNewReleaseKinds { get; set; }
+
+    /// <summary>How many days after its release a movie stays new.</summary>
+    [JsonPropertyName("mediaBarNewMovieDays")]
+    public int? MediaBarNewMovieDays { get; set; }
+
+    /// <summary>Whether the new movie label shows the movie's tagline under it.</summary>
+    [JsonPropertyName("mediaBarNewMovieDetail")]
+    public bool? MediaBarNewMovieDetail { get; set; }
+
+    /// <summary>Series the user has started or marked as favorite go first in the bar.</summary>
+    [JsonPropertyName("mediaBarFollowedFirst")]
+    public bool? MediaBarFollowedFirst { get; set; }
 
     [JsonPropertyName("mediaBarCollectionIds")]
     public List<string>? MediaBarCollectionIds { get; set; }
@@ -210,11 +296,20 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("mediaBarExcludedGenres")]
     public List<string>? MediaBarExcludedGenres { get; set; }
 
+    /// <summary>
+    /// The outside lists the media bar also draws from, by the home row id each list has.
+    /// </summary>
+    [JsonPropertyName("mediaBarExternalLists")]
+    public List<string>? MediaBarExternalLists { get; set; }
+
     [JsonPropertyName("seasonalSurprise")]
     public string? SeasonalSurprise { get; set; }
 
     [JsonPropertyName("seasonalDensity")]
     public string? SeasonalDensity { get; set; }
+
+    [JsonPropertyName("seasonalFollower")]
+    public bool? SeasonalFollower { get; set; }
 
     [JsonPropertyName("seasonalRowEnabled")]
     public bool? SeasonalRowEnabled { get; set; }
@@ -227,8 +322,35 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("seasonalRowHiddenHolidays")]
     public List<string>? SeasonalRowHiddenHolidays { get; set; }
 
-    [JsonPropertyName("backdropEnabled")]
-    public bool? BackdropEnabled { get; set; }
+    [JsonPropertyName("seasonalRowAllYear")]
+    public bool? SeasonalRowAllYear { get; set; }
+
+    [JsonPropertyName("homeBackdropEnabled")]
+    public bool? HomeBackdropEnabled { get; set; }
+
+    /// <summary>
+    /// How TV and desktop apps draw the home backdrop when HomeBackdropEnabled is on: fullScreen
+    /// behind everything, corner faded out from the top right, or top showing only its top half
+    /// faded out toward the middle. Off is written along with the switch turned off.
+    /// </summary>
+    [JsonPropertyName("homeBackdropStyle")]
+    public string? HomeBackdropStyle { get; set; }
+
+    [JsonPropertyName("detailsBackdropEnabled")]
+    public bool? DetailsBackdropEnabled { get; set; }
+
+    /// <summary>
+    /// How phones size the details backdrop: fullScreen zooms it to fill the screen, fit shows the
+    /// whole picture across the top fading into the page.
+    /// </summary>
+    [JsonPropertyName("detailsBackdropSize")]
+    public string? DetailsBackdropSize { get; set; }
+
+    [JsonPropertyName("detailsBackdropShuffle")]
+    public bool? DetailsBackdropShuffle { get; set; }
+
+    [JsonPropertyName("detailsBackdropIntervalMs")]
+    public int? DetailsBackdropIntervalMs { get; set; }
 
     [JsonPropertyName("homeRowsImageTypeOverride")]
     public bool? HomeRowsImageTypeOverride { get; set; }
@@ -384,17 +506,41 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("detailShowTechnicalDetails")]
     public bool? DetailShowTechnicalDetails { get; set; }
 
+    [JsonPropertyName("detailShowFullDate")]
+    public bool? DetailShowFullDate { get; set; }
+
     [JsonPropertyName("detailTrailersExternal")]
     public bool? DetailTrailersExternal { get; set; }
 
     [JsonPropertyName("hideDetailsMediaDescription")]
     public bool? HideDetailsMediaDescription { get; set; }
 
+    [JsonPropertyName("hideDetailsMediaDescriptionMovie")]
+    public bool? HideDetailsMediaDescriptionMovie { get; set; }
+
+    [JsonPropertyName("hideDetailsMediaDescriptionShow")]
+    public bool? HideDetailsMediaDescriptionShow { get; set; }
+
+    [JsonPropertyName("hideDetailsMediaDescriptionSeason")]
+    public bool? HideDetailsMediaDescriptionSeason { get; set; }
+
+    [JsonPropertyName("hideDetailsMediaDescriptionEpisode")]
+    public bool? HideDetailsMediaDescriptionEpisode { get; set; }
+
+    [JsonPropertyName("hideDetailsMediaDescriptionBoxSet")]
+    public bool? HideDetailsMediaDescriptionBoxSet { get; set; }
+
     [JsonPropertyName("detailUseSeriesThumbnails")]
     public bool? DetailUseSeriesThumbnails { get; set; }
 
     [JsonPropertyName("hideHomeMediaDescription")]
     public bool? HideHomeMediaDescription { get; set; }
+
+    [JsonPropertyName("hideHomeWatchProgress")]
+    public bool? HideHomeWatchProgress { get; set; }
+
+    [JsonPropertyName("hideHomeUnwatchedCount")]
+    public bool? HideHomeUnwatchedCount { get; set; }
 
     [JsonPropertyName("recommendationSystemSource")]
     public string? RecommendationSystemSource { get; set; }
@@ -416,6 +562,12 @@ public class MoonfinSettingsProfile
 
     [JsonPropertyName("screensaverDimming")]
     public int? ScreensaverDimming { get; set; }
+
+    [JsonPropertyName("screensaverDuringAudio")]
+    public bool? ScreensaverDuringAudio { get; set; }
+
+    [JsonPropertyName("sleepAfterIdle")]
+    public int? SleepAfterIdle { get; set; }
 
     [JsonPropertyName("screensaverClockMode")]
     public string? ScreensaverClockMode { get; set; }
@@ -504,6 +656,24 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("subtitlesTextWeight")]
     public int? SubtitlesTextWeight { get; set; }
 
+    [JsonPropertyName("subtitlesStrokeWidth")]
+    public int? SubtitlesStrokeWidth { get; set; }
+
+    [JsonPropertyName("subtitlesShadow")]
+    public bool? SubtitlesShadow { get; set; }
+
+    [JsonPropertyName("subtitlesShadowIntensity")]
+    public int? SubtitlesShadowIntensity { get; set; }
+
+    [JsonPropertyName("subtitlesShadowOffset")]
+    public int? SubtitlesShadowOffset { get; set; }
+
+    [JsonPropertyName("subtitlesShadowBlur")]
+    public int? SubtitlesShadowBlur { get; set; }
+
+    [JsonPropertyName("subtitlesFont")]
+    public string? SubtitlesFont { get; set; }
+
     [JsonPropertyName("subtitlesHdrSeparate")]
     public bool? SubtitlesHdrSeparate { get; set; }
 
@@ -560,6 +730,12 @@ public class MoonfinSettingsProfile
 
     [JsonPropertyName("skipForwardLength")]
     public int? SkipForwardLength { get; set; }
+
+    [JsonPropertyName("controlsHideDelay")]
+    public int? ControlsHideDelay { get; set; }
+
+    [JsonPropertyName("hdrControlsDimming")]
+    public int? HdrControlsDimming { get; set; }
 
     [JsonPropertyName("osdLockEnabled")]
     public bool? OsdLockEnabled { get; set; }
@@ -645,6 +821,9 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("cinemaModeEnabled")]
     public bool? CinemaModeEnabled { get; set; }
 
+    [JsonPropertyName("cinemaModeSkipEnabled")]
+    public bool? CinemaModeSkipEnabled { get; set; }
+
     [JsonPropertyName("mediaSegmentActions")]
     public string? MediaSegmentActions { get; set; }
 
@@ -707,6 +886,18 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("syncPlayExtraTimeOffset")]
     public double? SyncPlayExtraTimeOffset { get; set; }
 
+    // Watch Parties. syncPlayEnabled above is their master toggle.
+
+    /// <summary>What a Jellyfin user starts: "moonbase" or "syncplay".</summary>
+    [JsonPropertyName("watchPartyService")]
+    public string? WatchPartyService { get; set; }
+
+    [JsonPropertyName("watchPartyChatOverlay")]
+    public bool? WatchPartyChatOverlay { get; set; }
+
+    [JsonPropertyName("watchPartyAlerts")]
+    public bool? WatchPartyAlerts { get; set; }
+
     // Downloads. Paths and concurrency stay device local, the behaviour toggles sync.
 
     [JsonPropertyName("defaultDownloadQuality")]
@@ -735,9 +926,6 @@ public class MoonfinSettingsProfile
 
     [JsonPropertyName("imdbLowestRatedMoviesEnabled")]
     public bool? ImdbLowestRatedMoviesEnabled { get; set; }
-
-    [JsonPropertyName("imdbTopEnglishMoviesEnabled")]
-    public bool? ImdbTopEnglishMoviesEnabled { get; set; }
 
     [JsonPropertyName("tmdbPopularMoviesEnabled")]
     public bool? TmdbPopularMoviesEnabled { get; set; }
@@ -778,6 +966,9 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("tmdbTrendingAllWeeklyEnabled")]
     public bool? TmdbTrendingAllWeeklyEnabled { get; set; }
 
+    [JsonPropertyName("mdblistWatchingNowEnabled")]
+    public bool? MdblistWatchingNowEnabled { get; set; }
+
     [JsonPropertyName("mergeRadarrSonarrCalendars")]
     public bool? MergeRadarrSonarrCalendars { get; set; }
 
@@ -796,6 +987,9 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("radarrCalendarShowDate")]
     public bool? RadarrCalendarShowDate { get; set; }
 
+    [JsonPropertyName("radarrCalendarHideDownloaded")]
+    public bool? RadarrCalendarHideDownloaded { get; set; }
+
     [JsonPropertyName("enableSonarrCalendar")]
     public bool? EnableSonarrCalendar { get; set; }
 
@@ -804,6 +998,63 @@ public class MoonfinSettingsProfile
 
     [JsonPropertyName("sonarrCalendarShowDate")]
     public bool? SonarrCalendarShowDate { get; set; }
+
+    [JsonPropertyName("sonarrCalendarHideDownloaded")]
+    public bool? SonarrCalendarHideDownloaded { get; set; }
+
+    [JsonPropertyName("showCalendarButton")]
+    public bool? ShowCalendarButton { get; set; }
+
+    [JsonPropertyName("calendarStyle")]
+    public string? CalendarStyle { get; set; }
+
+    [JsonPropertyName("calendarWeekStart")]
+    public string? CalendarWeekStart { get; set; }
+
+    [JsonPropertyName("calendarScope")]
+    public string? CalendarScope { get; set; }
+
+    [JsonPropertyName("calendarShowEpisodes")]
+    public bool? CalendarShowEpisodes { get; set; }
+
+    [JsonPropertyName("calendarShowMovies")]
+    public bool? CalendarShowMovies { get; set; }
+
+    [JsonPropertyName("calendarLibraryIds")]
+    public List<string>? CalendarLibraryIds { get; set; }
+
+    [JsonPropertyName("calendarIncludeUnmonitored")]
+    public bool? CalendarIncludeUnmonitored { get; set; }
+
+    [JsonPropertyName("calendarShowSpecials")]
+    public bool? CalendarShowSpecials { get; set; }
+
+    [JsonPropertyName("calendarShowBadges")]
+    public bool? CalendarShowBadges { get; set; }
+
+    [JsonPropertyName("calendarColorBy")]
+    public string? CalendarColorBy { get; set; }
+
+    [JsonPropertyName("calendarImageType")]
+    public string? CalendarImageType { get; set; }
+
+    [JsonPropertyName("calendarSpoilerSafe")]
+    public bool? CalendarSpoilerSafe { get; set; }
+
+    [JsonPropertyName("calendarSelectAction")]
+    public string? CalendarSelectAction { get; set; }
+
+    [JsonPropertyName("calendarRequestButton")]
+    public bool? CalendarRequestButton { get; set; }
+
+    [JsonPropertyName("calendarReminders")]
+    public bool? CalendarReminders { get; set; }
+
+    [JsonPropertyName("calendarRowSeeAll")]
+    public bool? CalendarRowSeeAll { get; set; }
+
+    [JsonPropertyName("showNextAirDate")]
+    public bool? ShowNextAirDate { get; set; }
 
     [JsonPropertyName("libraryPosterSize")]
     public string? LibraryPosterSize { get; set; }
@@ -859,8 +1110,17 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("showMediaDetailsOnLibraryPage")]
     public bool? ShowMediaDetailsOnLibraryPage { get; set; }
 
+    [JsonPropertyName("libraryCardTitles")]
+    public bool? LibraryCardTitles { get; set; }
+
     [JsonPropertyName("hideBackdropsInLibraries")]
     public bool? HideBackdropsInLibraries { get; set; }
+
+    [JsonPropertyName("hideLibraryWatchProgress")]
+    public bool? HideLibraryWatchProgress { get; set; }
+
+    [JsonPropertyName("hideLibraryUnwatchedCount")]
+    public bool? HideLibraryUnwatchedCount { get; set; }
 
     [JsonPropertyName("playlistsRowSortBy")]
     public string? PlaylistsRowSortBy { get; set; }
@@ -873,6 +1133,24 @@ public class MoonfinSettingsProfile
 
     [JsonPropertyName("audioRowsSortOrder")]
     public string? AudioRowsSortOrder { get; set; }
+
+    [JsonPropertyName("imdbRowsSortBy")]
+    public string? ImdbRowsSortBy { get; set; }
+
+    [JsonPropertyName("imdbRowsSortOrder")]
+    public string? ImdbRowsSortOrder { get; set; }
+
+    [JsonPropertyName("tmdbRowsSortBy")]
+    public string? TmdbRowsSortBy { get; set; }
+
+    [JsonPropertyName("tmdbRowsSortOrder")]
+    public string? TmdbRowsSortOrder { get; set; }
+
+    [JsonPropertyName("seerrRowsSortBy")]
+    public string? SeerrRowsSortBy { get; set; }
+
+    [JsonPropertyName("seerrRowsSortOrder")]
+    public string? SeerrRowsSortOrder { get; set; }
 
     [JsonPropertyName("displayStudiosRows")]
     public bool? DisplayStudiosRows { get; set; }
@@ -903,6 +1181,9 @@ public class MoonfinSettingsProfile
 
     [JsonPropertyName("personalRatingStyle")]
     public string? PersonalRatingStyle { get; set; }
+
+    [JsonPropertyName("personalRatingIntervals")]
+    public int? PersonalRatingIntervals { get; set; }
 
     [JsonPropertyName("epgMobileView")]
     public string? EpgMobileView { get; set; }
@@ -943,11 +1224,17 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("preferSystemImeKeyboard")]
     public bool? PreferSystemImeKeyboard { get; set; }
 
+    [JsonPropertyName("keyboardStyle")]
+    public string? KeyboardStyle { get; set; }
+
     [JsonPropertyName("clockBehavior")]
     public string? ClockBehavior { get; set; }
 
     [JsonPropertyName("use24HourClock")]
     public bool? Use24HourClock { get; set; }
+
+    [JsonPropertyName("dateFormat")]
+    public string? DateFormat { get; set; }
 
     [JsonPropertyName("homeRowInfoOverlay")]
     public bool? HomeRowInfoOverlay { get; set; }
@@ -1004,6 +1291,9 @@ public class MoonfinSettingsProfile
     [JsonPropertyName("collectionsRowShowEpisodes")]
     public bool? CollectionsRowShowEpisodes { get; set; }
 
+    [JsonPropertyName("hideWatchedInRecentRows")]
+    public bool? HideWatchedInRecentRows { get; set; }
+
     [JsonPropertyName("mergeRecentRowsByType")]
     public bool? MergeRecentRowsByType { get; set; }
 
@@ -1027,6 +1317,24 @@ public class MoonfinSettingsProfile
 
     [JsonPropertyName("showLoadingAnimationText")]
     public bool? ShowLoadingAnimationText { get; set; }
+
+    [JsonPropertyName("autoDownloadEnabled")]
+    public bool? AutoDownloadEnabled { get; set; }
+
+    [JsonPropertyName("autoDownloadBackgroundRefresh")]
+    public bool? AutoDownloadBackgroundRefresh { get; set; }
+
+    [JsonPropertyName("autoDownloadKeepUnwatched")]
+    public int? AutoDownloadKeepUnwatched { get; set; }
+
+    [JsonPropertyName("autoDownloadDeleteAfterHours")]
+    public int? AutoDownloadDeleteAfterHours { get; set; }
+
+    [JsonPropertyName("detailButtonsMaxVisible")]
+    public int? DetailButtonsMaxVisible { get; set; }
+
+    [JsonPropertyName("playlistsGroupByType")]
+    public bool? PlaylistsGroupByType { get; set; }
 }
 
 

@@ -1,9 +1,12 @@
 using System.Net.Mime;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.QuickConnect;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Moonfin.Calendar;
 using Moonfin.Seerr;
+using Moonfin.Server.Helpers;
 using Moonfin.Server.Services;
 
 namespace Moonfin.Server.Api;
@@ -15,8 +18,6 @@ namespace Moonfin.Server.Api;
 /// </summary>
 [ApiController]
 [Route("Moonfin/Seerr")]
-// Legacy alias kept active so older clients keep working while they migrate to /Moonfin/Seerr.
-[Route("Moonfin/Jellyseerr")]
 [Produces(MediaTypeNames.Application.Json)]
 public class SeerrProxyController : ControllerBase
 {
@@ -33,19 +34,22 @@ public class SeerrProxyController : ControllerBase
     private readonly ServerRatingLimitService _ratingLimits;
     private readonly TmdbRatingService _ratings;
     private readonly MoonfinSettingsService _settings;
+    private readonly ILibraryManager _libraryManager;
 
     public SeerrProxyController(
         SeerrSessionService sessionService,
         SeerrProvisioningService provisioning,
         ServerRatingLimitService ratingLimits,
         TmdbRatingService ratings,
-        MoonfinSettingsService settings)
+        MoonfinSettingsService settings,
+        ILibraryManager libraryManager)
     {
         _sessionService = sessionService;
         _provisioning = provisioning;
         _ratingLimits = ratingLimits;
         _ratings = ratings;
         _settings = settings;
+        _libraryManager = libraryManager;
     }
 
     /// <summary>
@@ -113,7 +117,6 @@ public class SeerrProxyController : ControllerBase
         {
             success = true,
             seerrUserId = result.SeerrUserId,
-            jellyseerrUserId = result.SeerrUserId, // legacy alias for pre-rename clients
             displayName = result.DisplayName,
             avatar = result.Avatar,
             permissions = result.Permissions
@@ -180,7 +183,6 @@ public class SeerrProxyController : ControllerBase
         {
             success = true,
             seerrUserId = result.SeerrUserId,
-            jellyseerrUserId = result.SeerrUserId, // legacy alias for pre-rename clients
             displayName = result.DisplayName,
             avatar = result.Avatar,
             permissions = result.Permissions
@@ -232,7 +234,6 @@ public class SeerrProxyController : ControllerBase
             authenticated = session != null,
             url = seerrUrl,
             seerrUserId = session?.SeerrUserId,
-            jellyseerrUserId = session?.SeerrUserId, // legacy alias for pre-rename clients
             displayName = session?.DisplayName,
             avatar = session?.Avatar,
             permissions = session?.Permissions ?? 0,
@@ -352,6 +353,84 @@ public class SeerrProxyController : ControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     public Task<IActionResult> GetSonarrCalendar() => GetArrCalendar("sonarr");
 
+    /// <summary>
+    /// A movie's Radarr download queue with why each download is stuck, looked up by its TMDB id.
+    /// An empty list with inArr true means Radarr has the movie and nothing is downloading.
+    /// </summary>
+    [HttpGet("Radarr/Queue")]
+    [Authorize]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public Task<IActionResult> GetRadarrQueue([FromQuery] string? tmdbId) => GetArrQueue("radarr", tmdbId);
+
+    /// <summary>
+    /// A series' Sonarr download queue with why each download is stuck, looked up by its TVDB id.
+    /// An empty list with inArr true means Sonarr has the series and nothing is downloading.
+    /// </summary>
+    [HttpGet("Sonarr/Queue")]
+    [Authorize]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public Task<IActionResult> GetSonarrQueue([FromQuery] string? tvdbId) => GetArrQueue("sonarr", tvdbId);
+
+    /// <summary>
+    /// Drops a stuck Radarr download, blocklists the release and lets Radarr grab another one.
+    /// server is the queue item's server id. Without it the Radarr holding the id is used.
+    /// </summary>
+    [HttpDelete("Radarr/Queue/{id:int}")]
+    [Authorize(Policy = "RequiresElevation")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public Task<IActionResult> RemoveRadarrQueueItem(int id, [FromQuery] string? server) => RemoveArrQueueItem("radarr", id, server);
+
+    /// <summary>
+    /// Drops a stuck Sonarr download, blocklists the release and lets Sonarr grab another one. Every
+    /// episode of a season pack goes with it, since they share one download. server is the queue
+    /// item's server id. Without it the Sonarr holding the id is used.
+    /// </summary>
+    [HttpDelete("Sonarr/Queue/{id:int}")]
+    [Authorize(Policy = "RequiresElevation")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public Task<IActionResult> RemoveSonarrQueueItem(int id, [FromQuery] string? server) => RemoveArrQueueItem("sonarr", id, server);
+
+    private async Task<IActionResult> GetArrQueue(string service, string? titleId)
+    {
+        if (!SeerrConfigured())
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new { error = "Seerr integration is not enabled" });
+        }
+
+        var result = await _sessionService.GetArrQueueAsync(service, titleId, this.IsAdminFromClaims(), HttpContext.RequestAborted);
+        return ArrResult(result);
+    }
+
+    private async Task<IActionResult> RemoveArrQueueItem(string service, int id, string? server)
+    {
+        if (!SeerrConfigured())
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new { error = "Seerr integration is not enabled" });
+        }
+
+        var result = await _sessionService.RemoveArrQueueItemAsync(service, id, server, HttpContext.RequestAborted);
+        return ArrResult(result);
+    }
+
+    private static bool SeerrConfigured()
+    {
+        var config = MoonfinPlugin.Instance?.Configuration;
+        return config?.SeerrEnabled == true && !string.IsNullOrEmpty(config.GetEffectiveSeerrUrl());
+    }
+
+    private IActionResult ArrResult(SeerrProxyResponse result)
+    {
+        if (result.Body == null)
+        {
+            return StatusCode(result.StatusCode);
+        }
+
+        Response.StatusCode = result.StatusCode;
+        return File(result.Body, string.IsNullOrWhiteSpace(result.ContentType) ? MediaTypeNames.Application.Json : result.ContentType);
+    }
+
     private async Task<IActionResult> GetArrCalendar(string service)
     {
         var config = MoonfinPlugin.Instance?.Configuration;
@@ -368,9 +447,24 @@ public class SeerrProxyController : ControllerBase
             return Unauthorized(new { error = "User not authenticated" });
         }
 
-        var start = Request.Query["start"].ToString();
-        var end = Request.Query["end"].ToString();
-        var result = await _sessionService.GetArrCalendarAsync(service, start, end);
+        if (ArrCalendarWindow.Refusal(config.CalendarAdminsOnly, this.IsAdminFromClaims()) is { } refusal)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new { error = refusal });
+        }
+
+        var window = ArrCalendarWindow.Clamp(
+            Request.Query["start"].ToString(),
+            Request.Query["end"].ToString(),
+            DateTime.UtcNow,
+            config.CalendarDaysBack,
+            config.CalendarDaysAhead);
+        if (window == null)
+        {
+            return Content("[]", MediaTypeNames.Application.Json);
+        }
+
+        var unmonitored = bool.TryParse(Request.Query["unmonitored"].ToString(), out var all) && all;
+        var result = await _sessionService.GetArrCalendarAsync(service, window.Value.Start, window.Value.End, unmonitored, config.CalendarCacheMinutes);
         if (result.Body == null)
         {
             return StatusCode(result.StatusCode);
@@ -380,8 +474,17 @@ public class SeerrProxyController : ControllerBase
             ? MediaTypeNames.Application.Octet
             : result.ContentType;
 
+        var body = result.Body;
+        if (result.StatusCode == StatusCodes.Status200OK)
+        {
+            var user = UserReflection.ResolveUser(HttpContext.RequestServices, userId.Value);
+            body = ArrCalendarAnnotator.Annotate(body, service == "sonarr", new JellyfinCalendarLibrary(_libraryManager, user));
+            // Folded only after the annotation dropped the copies this user can't see.
+            body = ArrCalendarMerge.Dedupe(body, service == "sonarr");
+        }
+
         Response.StatusCode = result.StatusCode;
-        return File(result.Body, responseContentType);
+        return File(body, responseContentType);
     }
 
     private async Task<IActionResult> ProxyApiRequest(HttpMethod method, string path)
@@ -414,7 +517,9 @@ public class SeerrProxyController : ControllerBase
         // A user with a parental limit gets Seerr held to it: lists lose the titles above it,
         // a details page above it is refused, and so is a request for one. Everyone else, and
         // every other call, is passed through as it was.
-        var verdict = SeerrParentalFilter.IsJudged(method.Method, path) ? await VerdictFor(userId.Value).ConfigureAwait(false) : null;
+        var verdict = SeerrParentalFilter.IsJudged(method.Method, path)
+            ? await _ratings.SeerrVerdictForAsync(_ratingLimits, _settings, userId.Value, HttpContext.RequestAborted).ConfigureAwait(false)
+            : null;
         if (verdict != null && method == HttpMethod.Post && SeerrParentalFilter.IsRequestPath(path))
         {
             var target = SeerrParentalFilter.RequestTarget(body);
@@ -463,43 +568,6 @@ public class SeerrProxyController : ControllerBase
 
         Response.StatusCode = result.StatusCode;
         return File(result.Body, responseContentType);
-    }
-
-    /// <summary>
-    /// The verdict a limited user's titles are held to, or null for a user without a limit.
-    /// Without a TMDB key nothing can be judged, so nothing passes: the same rule the custom rows
-    /// follow. A lookup that fails is a title that cannot be placed, and goes the same way.
-    /// </summary>
-    private async Task<SeerrParentalFilter.Verdict?> VerdictFor(Guid userId)
-    {
-        var limit = _ratingLimits.ForUser(userId);
-        if (!limit.HasLimit)
-        {
-            return null;
-        }
-
-        var apiKey = await TmdbApiKeys.ResolveAsync(_settings, userId).ConfigureAwait(false);
-        return async (mediaType, tmdbId) =>
-        {
-            if (string.IsNullOrWhiteSpace(apiKey))
-            {
-                return false;
-            }
-
-            try
-            {
-                var certification = await _ratings.GetCertificationAsync(mediaType, tmdbId, apiKey!, HttpContext.RequestAborted).ConfigureAwait(false);
-                return limit.IsAllowed(certification);
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception)
-            {
-                return false;
-            }
-        };
     }
 
     private static bool IsJson(string? contentType) =>

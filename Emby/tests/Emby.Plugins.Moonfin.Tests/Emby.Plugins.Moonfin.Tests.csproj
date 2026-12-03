@@ -25,6 +25,8 @@
       version the plugin project restores against).
     -->
     <PackageReference Include="MediaBrowser.Server.Core" Version="4.9.1.90" />
+    <!-- Emby provides SharpCompress the same way, so the tests load the version it ships. -->
+    <PackageReference Include="SharpCompress" Version="0.33.0" />
   </ItemGroup>
 
   <ItemGroup>
@@ -33,8 +35,19 @@
 
   <!-- The seasonal row's shared logic is compiled into both ports, so its tests run against each. -->
   <ItemGroup>
+    <Compile Include="../../../shared/Calendar.Tests/*.cs" Link="Calendar/%(Filename)%(Extension)" />
+    <Compile Include="../../../shared/LiveTv.Tests/*.cs" Link="LiveTv/%(Filename)%(Extension)" />
+    <Compile Include="../../../shared/MiniGames.Tests/*.cs" Link="MiniGames/%(Filename)%(Extension)" />
+    <Compile Include="../../../shared/Pin.Tests/*.cs" Link="Pin/%(Filename)%(Extension)" />
     <Compile Include="../../../shared/Seasonal.Tests/*.cs" Link="Seasonal/%(Filename)%(Extension)" />
     <Compile Include="../../../shared/Seerr.Tests/*.cs" Link="Seerr/%(Filename)%(Extension)" />
+    <Compile Include="../../../shared/Tmdb.Tests/*.cs" Link="Tmdb/%(Filename)%(Extension)" />
+    <Compile Include="../../../shared/Anime.Tests/*.cs" Link="Anime/%(Filename)%(Extension)" />
+    <Compile Include="../../../shared/Romm.Tests/*.cs" Link="Romm/%(Filename)%(Extension)" />
+    <Compile Include="../../../shared/Games.Tests/*.cs" Link="Games/%(Filename)%(Extension)" />
+    <Compile Include="../../../shared/Bookmarks.Tests/*.cs" Link="Bookmarks/%(Filename)%(Extension)" />
+    <Compile Include="../../../shared/PosterBadges.Tests/*.cs" Link="PosterBadges/%(Filename)%(Extension)" />
+    <Compile Include="../../../shared/WatchParty.Tests/*.cs" Link="WatchParty/%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

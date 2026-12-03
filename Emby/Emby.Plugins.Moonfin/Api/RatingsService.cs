@@ -5,8 +5,11 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
+using Emby.Plugins.Moonfin.Models;
 using Emby.Plugins.Moonfin.Services;
+using Moonfin.Tmdb;
 using MediaBrowser.Common;
 using MediaBrowser.Controller.Net;
 using MediaBrowser.Model.Services;
@@ -22,6 +25,8 @@ namespace Emby.Plugins.Moonfin.Api
         private static readonly ConcurrentDictionary<string, (object Response, DateTimeOffset CachedAt)> _tmdbEpisodeCache = new ConcurrentDictionary<string, (object, DateTimeOffset)>();
         private static readonly ConcurrentDictionary<string, (object Response, DateTimeOffset CachedAt)> _tmdbNextEpisodeCache = new ConcurrentDictionary<string, (object, DateTimeOffset)>();
         private static readonly TimeSpan TmdbNextEpisodeCacheTtl = TimeSpan.FromHours(6);
+        private static readonly ConcurrentDictionary<string, (object Response, DateTimeOffset CachedAt)> _tmdbPersonLinksCache = new ConcurrentDictionary<string, (object, DateTimeOffset)>();
+        private static readonly ConcurrentDictionary<string, (object Response, DateTimeOffset CachedAt)> _tmdbReviewsCache = new ConcurrentDictionary<string, (object, DateTimeOffset)>();
 
         // Remember failed upstream lookups briefly so a burst of requests during a bad-key
         // or rate-limit spell doesn't hammer api.mdblist.com.
@@ -32,6 +37,26 @@ namespace Emby.Plugins.Moonfin.Api
         // Debounced disk flush for on-demand cache writes (the batch task also flushes).
         private static readonly TimeSpan FlushDebounce = TimeSpan.FromSeconds(30);
         private static DateTimeOffset _lastFlushRequest = DateTimeOffset.MinValue;
+
+        private sealed class WatchingNowCacheEntry
+        {
+            public DateTimeOffset CachedAt { get; }
+            public object Data { get; }
+
+            public WatchingNowCacheEntry(DateTimeOffset cachedAt, object data)
+            {
+                CachedAt = cachedAt;
+                Data = data;
+            }
+        }
+
+        private static WatchingNowCacheEntry? _watchingNowCache;
+        private static readonly TimeSpan WatchingNowCacheTtl = TimeSpan.FromMinutes(4.5);
+        private static readonly SemaphoreSlim _watchingNowLock = new SemaphoreSlim(1, 1);
+
+        // A dropped connection or timeout usually clears within the minute, so Watching Now
+        // remembers it only briefly, which still spares the requests queued behind it.
+        private static readonly TimeSpan ConnectionFailureTtl = TimeSpan.FromSeconds(30);
 
         private static readonly string[] DefaultRatingSources = { "imdb", "tmdb", "tomatoes", "metacritic" };
 
@@ -123,7 +148,7 @@ namespace Emby.Plugins.Moonfin.Api
                 }
             }
 
-            var filtered = FilterAndOrderRatings(allRatings, resolved?.MdblistRatingSources);
+            var filtered = FilterAndOrderRatings(allRatings, RequestedRatingSources(resolved));
             return Json(new { success = true, ratings = filtered });
         }
 
@@ -155,6 +180,106 @@ namespace Emby.Plugins.Moonfin.Api
         /// Admin-only, used by the "Test key" button on the plugin config page.
         /// Pass Key to test an unsaved key, otherwise the server-wide key is used.
         /// </summary>
+        public async Task<object?> Get(GetMdbListWatchingNowRequest request)
+        {
+            var userId = AuthHelpers.GetCurrentUserId(Request, _authContext);
+            string? apiKey = null;
+            if (userId != null)
+            {
+                var resolved = await Settings.GetResolvedProfileAsync(userId.Value, NormalizeProfileName(request.Profile)).ConfigureAwait(false);
+                apiKey = resolved?.MdblistApiKey;
+            }
+            if (string.IsNullOrWhiteSpace(apiKey))
+            {
+                apiKey = Plugin.Instance?.Configuration?.MdblistApiKey;
+            }
+
+            if (string.IsNullOrWhiteSpace(apiKey))
+            {
+                return Json(new { error = "No MDBList API key configured. Add your key in Moonfin Settings, or ask your server admin to set a server-wide key." });
+            }
+
+            var snapshot = Volatile.Read(ref _watchingNowCache);
+            if (snapshot != null && DateTimeOffset.UtcNow - snapshot.CachedAt < WatchingNowCacheTtl)
+            {
+                return Json(snapshot.Data);
+            }
+
+            var negKey = "watching_now:" + apiKey.Trim();
+            if (_negativeCache.TryGetValue(negKey, out var negative))
+            {
+                if (DateTimeOffset.UtcNow - negative.At < NegativeCacheTtl)
+                {
+                    return Json(new { error = negative.Error });
+                }
+                _negativeCache.TryRemove(negKey, out _);
+            }
+
+            await _watchingNowLock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                snapshot = Volatile.Read(ref _watchingNowCache);
+                if (snapshot != null && DateTimeOffset.UtcNow - snapshot.CachedAt < WatchingNowCacheTtl)
+                {
+                    return Json(snapshot.Data);
+                }
+
+                if (_negativeCache.TryGetValue(negKey, out negative))
+                {
+                    if (DateTimeOffset.UtcNow - negative.At < NegativeCacheTtl)
+                    {
+                        return Json(new { error = negative.Error });
+                    }
+                    _negativeCache.TryRemove(negKey, out _);
+                }
+
+                var url = "https://api.mdblist.com/watching/now?apikey=" + Uri.EscapeDataString(apiKey);
+                using (var client = MoonfinHttp.CreateClient(TimeSpan.FromSeconds(15), "Moonfin/1.0"))
+                {
+                    using (var response = await client.GetAsync(url).ConfigureAwait(false))
+                    {
+                        if (!response.IsSuccessStatusCode)
+                        {
+                            var errBody = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                            var statusCode = (int)response.StatusCode;
+                            var err = "MDBList API returned " + statusCode + ": " + errBody;
+                            if (statusCode == 429 || statusCode >= 500)
+                            {
+                                _negativeCache[negKey] = (DateTimeOffset.UtcNow, err);
+                            }
+                            return Json(new { error = err });
+                        }
+
+                        var json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                        using (var doc = JsonDocument.Parse(json))
+                        {
+                            if (doc.RootElement.TryGetProperty("items", out var items) && items.GetArrayLength() > 0)
+                            {
+                                var cloned = doc.RootElement.Clone();
+                                Volatile.Write(ref _watchingNowCache, new WatchingNowCacheEntry(DateTimeOffset.UtcNow, cloned));
+                                return Json(cloned);
+                            }
+                            if (doc.RootElement.TryGetProperty("error", out _))
+                            {
+                                return Json(doc.RootElement.Clone());
+                            }
+                            return Json(new { error = "Failed to deserialize MDBList response." });
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                // Dated so it lapses after ConnectionFailureTtl rather than the full window.
+                _negativeCache[negKey] = (DateTimeOffset.UtcNow - NegativeCacheTtl + ConnectionFailureTtl, ex.Message);
+                return Json(new { error = ex.Message });
+            }
+            finally
+            {
+                _watchingNowLock.Release();
+            }
+        }
+
         public async Task<object?> Get(GetMdbListKeyInfoRequest request)
         {
             var apiKey = string.IsNullOrWhiteSpace(request.Key)
@@ -209,6 +334,25 @@ namespace Emby.Plugins.Moonfin.Api
             var cache = Plugin.Instance?.MdbListCache;
             var removed = cache != null ? await cache.ClearAsync().ConfigureAwait(false) : 0;
             return Json(new { success = true, removed });
+        }
+
+        // Home rows and the media bar pick their own sources and every client filters by them,
+        // so the answer also carries the sources only those lists ask for.
+        internal static List<string> RequestedRatingSources(MoonfinSettingsProfile? resolved)
+        {
+            var picked = resolved?.MdblistRatingSources;
+            var sources = new List<string>(picked != null && picked.Count > 0 ? picked : DefaultRatingSources);
+            foreach (var list in new[] { resolved?.HomeRowsMdblistRatingSources, resolved?.MediaBarMdblistRatingSources })
+            {
+                if (list == null) continue;
+                foreach (var source in list)
+                {
+                    if (!string.IsNullOrEmpty(source) && !sources.Exists(s => string.Equals(s, source, StringComparison.OrdinalIgnoreCase)))
+                        sources.Add(source);
+                }
+            }
+
+            return sources;
         }
 
         private static List<MdbListRating> FilterAndOrderRatings(List<MdbListRating> allRatings, List<string>? selectedSources)
@@ -404,6 +548,103 @@ namespace Emby.Plugins.Moonfin.Api
             }
         }
 
+        public async Task<object?> Get(GetTmdbPersonLinksRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.TmdbId))
+                return Json(400, new { success = false, error = "Missing required parameter: tmdbId" });
+
+            var apiKey = await GetUserTmdbApiKey().ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(apiKey))
+                return Json(new { success = false, error = "No TMDB API key configured." });
+
+            var cacheKey = request.TmdbId.Trim();
+            if (_tmdbPersonLinksCache.TryGetValue(cacheKey, out var cached) && DateTimeOffset.UtcNow - cached.CachedAt < TmdbCacheTtl)
+                return Json(cached.Response);
+
+            try
+            {
+                var url = $"https://api.themoviedb.org/3/person/{Uri.EscapeDataString(cacheKey)}?append_to_response=external_ids";
+                using var client = CreateTmdbClient();
+                using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                MoonfinHttp.ApplyTmdbAuth(req, apiKey!);
+                using var response = await client.SendAsync(req).ConfigureAwait(false);
+
+                if ((int)response.StatusCode == 429) return Json(new { success = false, error = "TMDB rate limit reached." });
+                if (!response.IsSuccessStatusCode) return Json(new { success = false, error = $"TMDB returned status {(int)response.StatusCode}" });
+
+                var json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(json);
+                var links = TmdbPersonLinks.Parse(doc.RootElement);
+
+                var result = new
+                {
+                    success = true,
+                    imdbId = links.ImdbId,
+                    homepage = links.Homepage,
+                    instagram = links.Instagram,
+                    twitter = links.Twitter,
+                    facebook = links.Facebook,
+                    tiktok = links.TikTok,
+                    youtube = links.YouTube
+                };
+                _tmdbPersonLinksCache[cacheKey] = (result, DateTimeOffset.UtcNow);
+                return Json(result);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                return Json(new { success = false, error = "Failed to fetch from TMDB: " + ex.Message });
+            }
+        }
+
+        public async Task<object?> Get(GetTmdbReviewsRequest request)
+        {
+            if (string.IsNullOrWhiteSpace(request.TmdbId))
+                return Json(400, new { success = false, error = "Missing required parameter: tmdbId" });
+
+            var apiKey = await GetUserTmdbApiKey().ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(apiKey))
+                return Json(new { success = false, error = "No TMDB API key configured." });
+
+            var mediaType = string.Equals(request.Type?.Trim(), "tv", StringComparison.OrdinalIgnoreCase) ? "tv" : "movie";
+            var lang = TmdbReview.RequestLanguage(request.Language);
+            var tmdbId = request.TmdbId!.Trim();
+            var cacheKey = $"{mediaType}:{tmdbId}:{lang}";
+            if (_tmdbReviewsCache.TryGetValue(cacheKey, out var cached) && DateTimeOffset.UtcNow - cached.CachedAt < TmdbCacheTtl)
+                return Json(cached.Response);
+
+            try
+            {
+                var (total, reviews, error) = await FetchTmdbReviews(mediaType, tmdbId, lang, apiKey!).ConfigureAwait(false);
+                if (error == null && TmdbReview.ShouldAskInEnglish(total, lang))
+                    (total, reviews, error) = await FetchTmdbReviews(mediaType, tmdbId, "en-US", apiKey!).ConfigureAwait(false);
+                if (error != null) return Json(new { success = false, error });
+
+                var result = new { success = true, totalResults = total, reviews };
+                _tmdbReviewsCache[cacheKey] = (result, DateTimeOffset.UtcNow);
+                return Json(result);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                return Json(new { success = false, error = "Failed to fetch from TMDB: " + ex.Message });
+            }
+        }
+
+        private async Task<(int Total, List<TmdbReview> Reviews, string? Error)> FetchTmdbReviews(string mediaType, string tmdbId, string language, string apiKey)
+        {
+            var url = $"https://api.themoviedb.org/3/{mediaType}/{Uri.EscapeDataString(tmdbId)}/reviews?language={Uri.EscapeDataString(language)}";
+            using var client = CreateTmdbClient();
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            MoonfinHttp.ApplyTmdbAuth(req, apiKey);
+            using var response = await client.SendAsync(req).ConfigureAwait(false);
+
+            if ((int)response.StatusCode == 429) return (0, new List<TmdbReview>(), "TMDB rate limit reached.");
+            if (!response.IsSuccessStatusCode) return (0, new List<TmdbReview>(), $"TMDB returned status {(int)response.StatusCode}");
+
+            var json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            return (TmdbReview.TotalResults(doc.RootElement), TmdbReview.ParseList(doc.RootElement), null);
+        }
+
         public async Task<object?> Get(GetProductionCompaniesRequest request)
         {
             if (string.IsNullOrWhiteSpace(request.TmdbId))
@@ -433,6 +674,9 @@ namespace Emby.Plugins.Moonfin.Api
                 return Json(new { success = false, error = "Failed to fetch from TMDB: " + ex.Message });
             }
         }
+
+        public object Get(GetStudioLogosRequest request) =>
+            Json(new { success = true, companies = StudioLogoCache.GetCompaniesWithLogos() });
 
         public async Task<object?> Get(GetStudioImageRequest request)
         {
@@ -482,6 +726,27 @@ namespace Emby.Plugins.Moonfin.Api
             Request.Response.AddHeader("Cache-Control", "public,max-age=86400");
             Request.Response.AddHeader("Location", imageScheme + "://image.tmdb.org/t/p/w1280" + path);
             return null!;
+        }
+
+        public async Task<object?> Get(GetTmdbDetailsRequest request)
+        {
+            var apiKey = await GetUserTmdbApiKey().ConfigureAwait(false);
+            var thumbs = Plugin.Instance?.TmdbThumbs;
+            if (string.IsNullOrWhiteSpace(apiKey) || thumbs == null)
+            {
+                Request.Response.StatusCode = 404;
+                return null!;
+            }
+
+            var mediaType = string.Equals(request.Type, "tv", StringComparison.OrdinalIgnoreCase) ? "tv" : "movie";
+            var details = await thumbs.GetDetailsAsync(mediaType, request.TmdbId, request.ImdbId, apiKey!, System.Threading.CancellationToken.None).ConfigureAwait(false);
+            if (details == null)
+            {
+                Request.Response.StatusCode = 404;
+                return null!;
+            }
+
+            return Json(details);
         }
 
         private async Task<string?> GetUserTmdbApiKey()

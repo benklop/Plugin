@@ -5,6 +5,7 @@ using System.Text;
 using MediaBrowser.Controller.Drawing;
 using MediaBrowser.Model.Drawing;
 using Microsoft.Extensions.Logging;
+using Moonfin.Games;
 using Moonfin.Server.Services;
 using Xunit;
 
@@ -25,10 +26,8 @@ public class GameThumbServiceTests : IDisposable
 
     private const string Platform = "Sega - Master System - Mark III";
     private const string JapanName = "Great Golf (Japan) (En)";
-    private const string WorldName = "Great Golf / Masters Golf (World)";
-
-    // Matches GameThumbService.LibretroThumbName's own escaping: '/' becomes '_'.
-    private const string WorldThumbFileName = "Great Golf _ Masters Golf (World)";
+    private const string WorldName = "Great Golf (World) (En,Fr,De)";
+    private const string WorldThumbFileName = WorldName;
 
     [Theory]
     [InlineData(0)]
@@ -248,7 +247,7 @@ public class GameThumbServiceTests : IDisposable
         var thumbs = new DerivedThumbnailService(
             new NoOpLogger<DerivedThumbnailService>(),
             Path.Combine(_root, "game_thumbs"),
-            encoder,
+            JellyfinThumbnailEncoder.Wrap(encoder),
             encodeConcurrencyForTests: 4,
             derivedThumbBudgetForTests: TimeSpan.FromMilliseconds(50));
 

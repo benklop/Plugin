@@ -2,12 +2,15 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Text.Json.Serialization;
 using Emby.Plugins.Moonfin.Models;
 using MediaBrowser.Model.Plugins;
+using Moonfin.Games;
+using Moonfin.PosterBadges;
 
 namespace Emby.Plugins.Moonfin
 {
-    public class PluginConfiguration : BasePluginConfiguration
+    public class PluginConfiguration : BasePluginConfiguration, IGamesConfig
     {
         public bool EnableSettingsSync { get; set; } = true;
 
@@ -25,6 +28,27 @@ namespace Emby.Plugins.Moonfin
         /// <summary>Optional public base URL of this server (scheme + host, no trailing slash) used to build the webhook URL Seerr calls. Falls back to the server's own address when empty. Example: https://emby.example.com</summary>
         public string? PublicServerUrl { get; set; }
 
+        /// <summary>Keeps the Sonarr and Radarr calendar to server admins.</summary>
+        public bool CalendarAdminsOnly { get; set; }
+
+        /// <summary>How many days before today the calendar can reach.</summary>
+        public int CalendarDaysBack { get; set; } = 14;
+
+        /// <summary>How many days after today the calendar can reach.</summary>
+        public int CalendarDaysAhead { get; set; } = 90;
+
+        /// <summary>How long an arr calendar answer is reused before the arr is asked again. 0 asks every time.</summary>
+        public int CalendarCacheMinutes { get; set; } = 5;
+
+        /// <summary>Also reads the 4K Sonarr and Radarr servers set up in Seerr for the calendar. When Seerr has only 4K servers for Sonarr or for Radarr, those are read either way.</summary>
+        public bool ArrInclude4kServers { get; set; } = true;
+
+        /// <summary>Tells the requester and every admin when a Radarr or Sonarr download for a request gets stuck.</summary>
+        public bool StuckDownloadNotify { get; set; }
+
+        /// <summary>How many hours a download can sit stalled before it counts as stuck.</summary>
+        public int StuckDownloadStalledHours { get; set; } = 6;
+
         /// <summary>Firebase service-account JSON, pasted by the admin, used to mint FCM access tokens for direct push delivery. Secret: never logged. Leave empty to use the hosted relay instead.</summary>
         public string? FcmServiceAccountJson { get; set; }
 
@@ -40,6 +64,9 @@ namespace Emby.Plugins.Moonfin
 
         /// <summary>URL of the hosted push relay that holds the shared service account and forwards to FCM. The plugin posts tokens plus payload here by default so self-hosters need no service account.</summary>
         public string PushRelayUrl { get; set; } = "https://push.moonfin.io/send";
+
+        /// <summary>Whether push may go through the hosted relay. When off, push only works with a service account configured.</summary>
+        public bool PushRelayEnabled { get; set; } = true;
 
         /// <summary>Optional override for the relay app key, for anyone running their own relay. When empty the key stamped into the build is used. Secret: never logged.</summary>
         public string? PushRelayAppKey { get; set; }
@@ -58,8 +85,8 @@ namespace Emby.Plugins.Moonfin
             !string.IsNullOrWhiteSpace(FcmServiceAccountPath) ||
             !string.IsNullOrWhiteSpace(FcmServiceAccountJson);
 
-        /// <summary>True when push can run: either a service account (direct self-hosted send) or a usable relay key (hosted default send) is available.</summary>
-        public bool PushEnabled => HasServiceAccount || GetRelayAppKey() != null;
+        /// <summary>True when push can run: either a service account (direct self-hosted send) or the relay is turned on and has a usable key (hosted default send).</summary>
+        public bool PushEnabled => HasServiceAccount || (PushRelayEnabled && GetRelayAppKey() != null);
 
         /// <summary>Resolves the effective service-account JSON, preferring the file path when set. Returns null when neither source yields usable content.</summary>
         public string? GetFcmServiceAccountJson()
@@ -107,14 +134,83 @@ namespace Emby.Plugins.Moonfin
         /// <summary>Maximum number of items cached per official list (250 covers charts like IMDb Top 250).</summary>
         public int MdblistOfficialListsMaxItems { get; set; } = 250;
 
-        /// <summary>Fetch and cache IMDb charts (Top 250, Most Popular, etc.) on a schedule so clients can show them as home rows and custom rows can resolve the imdb source.</summary>
-        public bool ImdbListsEnabled { get; set; } = true;
+        /// <summary>Rank the similar items Moonfin apps show with Moonfin Recommends. Off hands them back to Emby's own similar items.</summary>
+        public bool RecommendationsProviderEnabled { get; set; } = true;
 
         /// <summary>Pre-warm the studio-logo cache from TMDB on a schedule so detail screens can show production-company logos. Uses the server-wide TMDB key above.</summary>
         public bool StudioLogosEnabled { get; set; } = true;
 
         /// <summary>How long a cached studio logo stays fresh before the sync refetches it.</summary>
         public int StudioLogosMaxAgeDays { get; set; } = 30;
+
+        /// <summary>
+        /// Plain sentence search for clients ("90s movie about a kid pulled into a board game"). Off
+        /// by default: turning it on downloads a small model and indexes the library and, with the
+        /// TMDB key above, the most popular TMDB titles for Seerr.
+        /// </summary>
+        public bool SmartSearchEnabled { get; set; }
+
+        /// <summary>
+        /// "english" for the small model, or "multilingual" for one that understands searches in about
+        /// 100 languages at the cost of a bigger download and a slower first build.
+        /// </summary>
+        public string SmartSearchModel { get; set; } = "english";
+
+        /// <summary>Classifies anime episodes as canon, mixed or filler from animefillerlist.com, which needs no account or key.</summary>
+        public bool AnimeMarkersEnabled { get; set; }
+
+        /// <summary>Emby library ids to look for anime in. Empty means every library.</summary>
+        public List<string> AnimeMarkerLibraryIds { get; set; } = new List<string>();
+
+        /// <summary>Also asks MyAnimeList which episodes are recaps, since AnimeFillerList has no recap category.</summary>
+        public bool AnimeMarkerRecapLookup { get; set; } = true;
+
+        /// <summary>How long a cached show stays fresh, which mostly governs how quickly an airing show picks up new episodes.</summary>
+        public int AnimeMarkerMaxAgeDays { get; set; } = 30;
+
+        /// <summary>Writes every marker request and its answer to a dedicated log.</summary>
+        public bool AnimeMarkerVerboseLogging { get; set; }
+
+        /// <summary>Marks episodes Subbed or Dubbed from the languages of their audio tracks.</summary>
+        public bool AnimeAudioMarkersEnabled { get; set; }
+
+        public bool AnimeAudioMarkersMovies { get; set; }
+
+        /// <summary>Reports a file holding both Japanese audio and a dub as Subbed/Dubbed rather than just Dubbed.</summary>
+        public bool AnimeAudioSeparateDualAudio { get; set; }
+
+        /// <summary>Treats every item in the selected libraries as anime, for libraries that hold nothing else.</summary>
+        public bool AnimeAudioTrustSelectedLibraries { get; set; }
+
+        /// <summary>"below", "beside" or "thumbnail". The server only passes it along to clients.</summary>
+        public string AnimeMarkerPlacement { get; set; } = "below";
+
+        /// <summary>"full" or "short" wording for the Anime markers pills.</summary>
+        public string AnimeAudioLabelStyle { get; set; } = "full";
+
+        public bool AnimeMarkerShowFiller { get; set; } = true;
+
+        public bool AnimeMarkerShowMixed { get; set; } = true;
+
+        public bool AnimeMarkerShowRecap { get; set; } = true;
+
+        /// <summary>Off by default, since nearly every episode of most anime is manga canon.</summary>
+        public bool AnimeMarkerShowMangaCanon { get; set; }
+
+        /// <summary>Off by default for the same reason as manga canon.</summary>
+        public bool AnimeMarkerShowAnimeCanon { get; set; }
+
+        /// <summary>
+        /// Labels Moonfin clients draw on posters, each shown when its conditions hold for the
+        /// item's file. Empty by default, so no poster gets a badge until the admin adds a rule.
+        /// </summary>
+        public List<PosterBadgeRule> PosterBadgeRules { get; set; } = new List<PosterBadgeRule>();
+
+        /// <summary>
+        /// The look a label gets where its rule leaves a setting empty. Null until the admin
+        /// saves the Labels tab, and read as the standard look.
+        /// </summary>
+        public PosterBadgeDefaults? PosterBadgeDefaults { get; set; }
 
         /// <summary>Optional default server URL shown in the Moonfin web Add Server dialog.</summary>
         public string? WebDefaultServerUrl { get; set; }
@@ -127,8 +223,70 @@ namespace Emby.Plugins.Moonfin
         /// <summary>Lets Moonfin clients upload diagnostic and crash reports into the server's log folder, where they appear in Dashboard > Logs.</summary>
         public bool EnableClientLogUpload { get; set; } = true;
 
+        /// <summary>
+        /// Watches Live TV recordings and tags the ones that come out incomplete. The other Live TV
+        /// recording settings only act while this is on.
+        /// </summary>
+        public bool LiveTvDetectIncompleteRecordings { get; set; } = true;
+
+        /// <summary>Tracks which users own each Live TV timer, series rule and recording, for My Recordings.</summary>
+        public bool LiveTvRecordingOwners { get; set; } = true;
+
+        /// <summary>When a Live TV recording comes out incomplete, schedule the earliest later showing of the same episode.</summary>
+        public bool LiveTvAutoRecordCompleteShowing { get; set; }
+
+        /// <summary>A recording written for less than this percentage of its padded schedule is incomplete.</summary>
+        public int LiveTvIncompleteThresholdPercent { get; set; } = 90;
+
+        /// <summary>When a complete copy of an episode records, delete the copies of it tagged incomplete.</summary>
+        public bool LiveTvDeleteIncompleteCopies { get; set; }
+
+        /// <summary>Watch parties that Moonbase hosts. Rooms live in memory and chat is never written down.</summary>
+        public bool WatchPartiesEnabled { get; set; } = true;
+
+        public bool WatchPartyChat { get; set; } = true;
+
+        public bool WatchPartyReactions { get; set; } = true;
+
+        /// <summary>Lets users who opted in get a push when someone starts a party they can watch.</summary>
+        public bool WatchPartyAlerts { get; set; } = true;
+
+        /// <summary>Whether hosts may turn on "Everyone can control playback".</summary>
+        public bool WatchPartyEveryoneControl { get; set; } = true;
+
+        public int WatchPartyMaxMembers { get; set; } = 20;
+
         /// <summary>Admin-configured default settings. Users who haven't customized a setting inherit this value.</summary>
         public MoonfinSettingsProfile? DefaultUserSettings { get; set; }
+
+        /// <summary>Admin defaults for desktop, mobile and TV devices. Each set value wins over DefaultUserSettings there.</summary>
+        public MoonfinDeviceDefaults? DefaultDeviceSettings { get; set; }
+
+        /// <summary>The admin defaults stored for one profile name, global or a device.</summary>
+        public MoonfinSettingsProfile? GetDefaultsFor(string? profileName)
+        {
+            switch (profileName?.ToLowerInvariant())
+            {
+                case "tv": return DefaultDeviceSettings?.Tv;
+                case "desktop": return DefaultDeviceSettings?.Desktop;
+                case "mobile": return DefaultDeviceSettings?.Mobile;
+                default: return DefaultUserSettings;
+            }
+        }
+
+        /// <summary>
+        /// Libraries added to each new user's My Media and Latest exclude lists, and to existing users'
+        /// when the admin applies the defaults to them. Kept as Emby's numeric ids, which Moonfin
+        /// clients match on and Emby's own apps ignore.
+        /// </summary>
+        public List<string> DefaultHiddenLibraryIds { get; set; } = new List<string>();
+
+        /// <summary>
+        /// Libraries added only to the Latest exclude list, so they stay in navigation but leave the
+        /// recently added rows. Applied like <see cref="DefaultHiddenLibraryIds"/>, which already
+        /// covers both lists.
+        /// </summary>
+        public List<string> DefaultHiddenFromLatestLibraryIds { get; set; } = new List<string>();
 
         /// <summary>Metadata index for uploaded custom themes stored in the plugin data folder.</summary>
         public List<UploadedThemeEntry> UploadedThemes { get; set; } = new List<UploadedThemeEntry>();
@@ -142,6 +300,26 @@ namespace Emby.Plugins.Moonfin
         // Retro games (EmulatorJS) configuration.
         public bool GamesEnabled { get; set; } = false;
         public List<string> GameLibraryIds { get; set; } = new List<string>();
+
+        /// <summary>
+        /// Serves Moonfin Web cross-origin isolated so PSP games can start in it. The player sends
+        /// the isolation headers itself, but the web app embeds it in an iframe, and an iframe is
+        /// only isolated when the page above it is. Off by default, since anything cross-origin
+        /// added to the web client then has to allow isolation too.
+        /// </summary>
+        public bool GamesIsolateWebApp { get; set; } = false;
+
+        /// <summary>
+        /// Address of a RomM server whose games fill <see cref="GamesRommLibraryId"/>. The plugin
+        /// talks to RomM itself, so apps never need to reach it.
+        /// </summary>
+        public string? GamesRommUrl { get; set; }
+
+        /// <summary>A RomM client token with roms.read, platforms.read and firmware.read. It never leaves the server.</summary>
+        public string? GamesRommToken { get; set; }
+
+        /// <summary>The library (as the library picker reports its id) whose games come from RomM instead of its folders.</summary>
+        public string? GamesRommLibraryId { get; set; }
         public string? GamesCoreDataUrl { get; set; }
         public string? GamesCoreZipUrl { get; set; }
         public bool GamesMetadataEnabled { get; set; } = true;
@@ -151,50 +329,7 @@ namespace Emby.Plugins.Moonfin
         public string GamesLaunchBoxUrl { get; set; } =
             "https://gamesdb.launchbox-app.com/Metadata.zip";
 
-        // Legacy keys from before the Jellyseerr -> Seerr rename. Kept only so existing
-        // configs deserialize. MigrateLegacyKeys() copies them into the Seerr* keys on load.
-        public string? JellyseerrUrl { get; set; }
-        public bool JellyseerrEnabled { get; set; }
-        public string? JellyseerrDisplayName { get; set; }
-
-        public string? GetEffectiveSeerrUrl() => NormalizeSeerrUrl(SeerrUrl ?? JellyseerrUrl);
-
-        /// <summary>
-        /// Copies any pre-rename Jellyseerr* values into the Seerr* keys and clears the
-        /// legacy ones. Returns true when something changed so the caller can persist.
-        /// </summary>
-        public bool MigrateLegacyKeys()
-        {
-            var changed = false;
-
-            if (string.IsNullOrEmpty(SeerrUrl) && !string.IsNullOrEmpty(JellyseerrUrl))
-            {
-                SeerrUrl = JellyseerrUrl;
-                changed = true;
-            }
-
-            if (!SeerrEnabled && JellyseerrEnabled)
-            {
-                SeerrEnabled = true;
-                changed = true;
-            }
-
-            if (string.IsNullOrEmpty(SeerrDisplayName) && !string.IsNullOrEmpty(JellyseerrDisplayName))
-            {
-                SeerrDisplayName = JellyseerrDisplayName;
-                changed = true;
-            }
-
-            if (JellyseerrUrl != null || JellyseerrEnabled || JellyseerrDisplayName != null)
-            {
-                JellyseerrUrl = null;
-                JellyseerrEnabled = false;
-                JellyseerrDisplayName = null;
-                changed = true;
-            }
-
-            return changed;
-        }
+        public string? GetEffectiveSeerrUrl() => NormalizeSeerrUrl(SeerrUrl);
 
         /// <summary>
         /// Normalizes a user-entered Seerr URL so downstream Uri parsing and string
@@ -221,6 +356,17 @@ namespace Emby.Plugins.Moonfin
 
             return value;
         }
+    }
+
+    /// <summary>
+    /// The per-device admin defaults. A class rather than a dictionary, since the plugin configuration
+    /// is stored as XML, and its JSON matches DefaultDeviceSettings on Moonbase for Silo and Plex.
+    /// </summary>
+    public class MoonfinDeviceDefaults
+    {
+        [JsonPropertyName("desktop")] public MoonfinSettingsProfile? Desktop { get; set; }
+        [JsonPropertyName("mobile")] public MoonfinSettingsProfile? Mobile { get; set; }
+        [JsonPropertyName("tv")] public MoonfinSettingsProfile? Tv { get; set; }
     }
 
     public class UploadedThemeEntry

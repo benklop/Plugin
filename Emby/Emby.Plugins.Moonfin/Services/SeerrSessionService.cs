@@ -5,12 +5,15 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Model.Logging;
+using Moonfin.Calendar;
 
 namespace Emby.Plugins.Moonfin.Services
 {
@@ -348,6 +351,26 @@ namespace Emby.Plugins.Moonfin.Services
             return session;
         }
 
+        /// <summary>The permissions in a Seerr /auth/me answer, or null when it has none.</summary>
+        internal static int? PermissionsFrom(byte[] body)
+        {
+            try
+            {
+                using (var doc = JsonDocument.Parse(body))
+                {
+                    return doc.RootElement.ValueKind == JsonValueKind.Object
+                        && doc.RootElement.TryGetProperty("permissions", out var perms)
+                        && perms.TryGetInt32(out var value)
+                            ? value
+                            : (int?)null;
+                }
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+
         private static bool IsOlderThan(SeerrSession session, TimeSpan? maxAge)
         {
             if (maxAge == null || session.LastValidated <= 0) return true;
@@ -398,6 +421,8 @@ namespace Emby.Plugins.Moonfin.Services
                     }
 
                     await CheckForRotatedCookieAsync(session, response, cookieContainer, seerrUrl).ConfigureAwait(false);
+                    // A Seerr role can change after sign in, and the calendar finds its admin session by it.
+                    session.Permissions = PermissionsFrom(body) ?? session.Permissions;
                     session.LastValidated = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                     await SaveSessionAsync(session).ConfigureAwait(false);
                     return SessionCheck.Valid;
@@ -584,84 +609,384 @@ namespace Emby.Plugins.Moonfin.Services
 
         /// <summary>
         /// Fetches the Radarr or Sonarr upcoming calendar server-side so the API key never reaches the
-        /// client. The arr connection is read from an admin Seerr session and the arr is called directly,
-        /// which also lets remote clients see the calendar when the arr host is only on the local network.
+        /// client. The arr connections are read from an admin Seerr session and every arr is called
+        /// directly, which also lets remote clients see the calendar when the arrs are only on the local
+        /// network. With several servers set up in Seerr their calendars come back as one.
         /// </summary>
-        public async Task<SeerrProxyResponse> GetArrCalendarAsync(string service, string? start, string? end)
+        public Task<SeerrProxyResponse> GetArrCalendarAsync(string service, DateTime start, DateTime end, bool unmonitored, int cacheMinutes)
         {
             var isSonarr = string.Equals(service, "sonarr", StringComparison.OrdinalIgnoreCase);
+            var include4k = Plugin.Instance?.Configuration?.ArrInclude4kServers ?? true;
+            return CalendarCache.GetOrFetchAsync(
+                ArrCalendarWindow.CacheKey(isSonarr, start, end, unmonitored, include4k),
+                cacheMinutes,
+                () => FetchArrCalendarFromSeerrAsync(service, isSonarr, include4k, ArrCalendarWindow.Query(isSonarr, start, end, unmonitored)),
+                // A calendar missing a server that couldn't be read isn't kept, so the server is asked again next time.
+                response => response.StatusCode == 200 && response.Body != null && !response.Partial);
+        }
+
+        // The arr's own answer, shared by every user. Each user's annotation runs on top of it.
+        private ArrCalendarCache<SeerrProxyResponse> CalendarCache { get; } = new ArrCalendarCache<SeerrProxyResponse>();
+
+        private async Task<SeerrProxyResponse> FetchArrCalendarFromSeerrAsync(string service, bool isSonarr, bool include4k, string query)
+        {
+            var (servers, error) = await ResolveArrServersAsync(service, isSonarr, include4k).ConfigureAwait(false);
+            if (servers == null) return error!;
+
+            var responses = await Task.WhenAll(servers.Select(server =>
+                FetchArrCalendarAsync(() => new HttpClient(), _logger, service, server.Bases, server.ApiKey, query))).ConfigureAwait(false);
+            var combined = ArrCalendarMerge.Combine(
+                servers.Select((server, i) => new ArrCalendarPart(server.Id, responses[i].StatusCode, responses[i].Body)).ToList());
+            foreach (var failed in combined.Failed)
+            {
+                _logger.Warn("The " + service + " server " + servers.First(s => s.Id == failed).Info.Name + " couldn't be read, so the calendar leaves out its titles");
+            }
+
+            if (combined.PassThrough is int index) return responses[index];
+
+            return new SeerrProxyResponse
+            {
+                StatusCode = 200,
+                Body = combined.Body,
+                ContentType = "application/json",
+                Partial = combined.Partial
+            };
+        }
+
+        /// <summary>
+        /// The queue entries for one title on every regular Radarr or Sonarr set up in Seerr, read through
+        /// the same Seerr connection as the calendar. The apps only show download status on HD requests,
+        /// so 4K servers are left out unless Seerr has nothing else. Never cached, since a download's
+        /// state is what's being asked.
+        /// </summary>
+        public async Task<SeerrProxyResponse> GetArrQueueAsync(string service, string? titleId, bool isAdmin)
+        {
+            var isSonarr = string.Equals(service, "sonarr", StringComparison.OrdinalIgnoreCase);
+            var (servers, error) = await ResolveArrServersAsync(service, isSonarr, include4k: false).ConfigureAwait(false);
+            if (servers == null) return QueueError(error!);
+
+            var answers = await Task.WhenAll(servers.Select(server =>
+                ArrQueue.ReadAsync(ArrSender(service, server), isSonarr, titleId, isAdmin, message => _logger.Debug(message)))).ConfigureAwait(false);
+            return ToProxyResponse(ArrQueueMerge.Combine(servers.Select(s => s.Info).ToList(), answers, isAdmin));
+        }
+
+        /// <summary>
+        /// Drops a stuck download, blocklists its release and lets the arr grab another. Queue ids are
+        /// only unique within one server, so serverId names the server. Without it the server holding
+        /// the id is used, and an id on more than one server is refused.
+        /// </summary>
+        public async Task<SeerrProxyResponse> RemoveArrQueueItemAsync(string service, int queueId, string? serverId = null)
+        {
+            var isSonarr = string.Equals(service, "sonarr", StringComparison.OrdinalIgnoreCase);
+            // The same servers the queue is read from, so a removal never touches a download the apps don't show.
+            var (servers, error) = await ResolveArrServersAsync(service, isSonarr, include4k: false).ConfigureAwait(false);
+            if (servers == null) return QueueError(error!);
+
+            ArrServerConnection? server;
+            if (string.IsNullOrWhiteSpace(serverId))
+            {
+                // Without a server id the id is looked up on every server, so older clients can remove too.
+                var (index, notFound) = await ArrQueue.LocateAsync(servers.Select(s => ArrSender(service, s)).ToList(), isSonarr, queueId).ConfigureAwait(false);
+                if (index == null) return ToProxyResponse(notFound!);
+                server = servers[index.Value];
+            }
+            else
+            {
+                server = ArrServers.Pick(servers, s => s.Id, serverId);
+                if (server == null) return CalendarError(404, "No " + service + " server with id " + serverId + " is set up in Seerr");
+            }
+
+            _logger.Info("Removing " + service + " queue entry " + queueId + " on " + server.Info.Name + " and blocklisting its release");
+            return ToProxyResponse(await ArrQueue.RemoveAsync(ArrSender(service, server), isSonarr, queueId).ConfigureAwait(false));
+        }
+
+        private ArrSend ArrSender(string service, ArrServerConnection server, CancellationToken cancellationToken = default) =>
+            async (method, pathAndQuery, body) =>
+            {
+                var response = await TrySendArrAsync(
+                    () => new HttpClient(), _logger, service, server.Bases, server.ApiKey, method, pathAndQuery, body, cancellationToken: cancellationToken).ConfigureAwait(false);
+                return response == null ? ArrAnswer.Unreachable : new ArrAnswer(response.StatusCode, response.Body);
+            };
+
+        // Seerr refusing the admin session would reach the client as its own sign-in failing.
+        private static SeerrProxyResponse QueueError(SeerrProxyResponse error) =>
+            error.StatusCode == 401 || error.StatusCode == 403
+                ? CalendarError(503, "The admin Seerr session couldn't read the arr settings")
+                : error;
+
+        private static SeerrProxyResponse ToProxyResponse(ArrAnswer answer) => new SeerrProxyResponse
+        {
+            StatusCode = answer.StatusCode,
+            Body = answer.Body,
+            ContentType = "application/json"
+        };
+
+        /// <summary>A stored Seerr session of the Seerr owner or an admin, for server-side reads.</summary>
+        public SeerrSession? FindAdminSession() => EnumerateSessions().FirstOrDefault(
+            s => s.SeerrUserId == OwnerSeerrUserId || (s.Permissions & AdminBit) != 0);
+
+        /// <summary>
+        /// The whole queue of every Radarr or Sonarr set up in Seerr, for the stuck download check.
+        /// A server that couldn't be read is listed, so only its downloads are kept as they were. Null
+        /// when there's no admin session or arr, or no arr could be read.
+        /// </summary>
+        public async Task<StuckQueue?> ReadWholeArrQueueAsync(string service, CancellationToken cancellationToken = default)
+        {
+            var isSonarr = string.Equals(service, "sonarr", StringComparison.OrdinalIgnoreCase);
+            // Every server, whatever the 4K setting: it only decides what's shown, and a server left out
+            // here would lose what's stored about its downloads.
+            var (servers, error) = await ResolveArrServersAsync(service, isSonarr, include4k: true).ConfigureAwait(false);
+            if (servers == null)
+            {
+                _logger.Debug("Stuck download check skipped " + service + ": " + error?.StatusCode);
+                return null;
+            }
+
+            // Reading the arr settings is one Seerr call with its own timeout, so the token is checked after it.
+            if (cancellationToken.IsCancellationRequested) return null;
+
+            return await StuckDownloads.ReadServerQueuesAsync(
+                servers.Select(server => (server.Info, ArrSender(service, server, cancellationToken))).ToList(),
+                isSonarr,
+                message => _logger.Warn("Stuck download check: " + message),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Every Sonarr or Radarr set up in Seerr that can be reached, primary first, read through an
+        /// admin Seerr session. A server listed twice is read once.
+        /// </summary>
+        private async Task<(List<ArrServerConnection>? Servers, SeerrProxyResponse? Error)> ResolveArrServersAsync(string service, bool isSonarr, bool include4k)
+        {
             var settingsPath = isSonarr ? "settings/sonarr" : "settings/radarr";
 
-            var adminSession = EnumerateSessions().FirstOrDefault(
-                s => s.SeerrUserId == OwnerSeerrUserId || (s.Permissions & AdminBit) != 0);
+            var adminSession = FindAdminSession();
             if (adminSession == null)
             {
-                return CalendarError(503, "No admin Seerr session is available to read the arr settings");
+                return (null, CalendarError(503, "No admin Seerr session is available to read the arr settings"));
             }
 
             var settings = await ProxyRequestAsync(adminSession.JellyfinUserId, HttpMethod.Get, settingsPath).ConfigureAwait(false);
             if (settings.Body == null || settings.StatusCode != 200)
             {
-                return settings;
+                return (null, settings);
             }
 
-            JsonElement server;
+            List<ArrServerInfo> ordered;
             try
             {
                 using var doc = JsonDocument.Parse(settings.Body);
                 if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0)
                 {
-                    return CalendarError(404, "No " + service + " server is configured in Seerr");
+                    return (null, CalendarError(404, "No " + service + " server is configured in Seerr"));
                 }
-                server = doc.RootElement[0].Clone();
+                ordered = ArrServers.Order(doc.RootElement, include4k);
             }
             catch (JsonException)
             {
-                return CalendarError(502, "Could not read the arr settings from Seerr");
+                return (null, CalendarError(502, "Could not read the arr settings from Seerr"));
             }
 
-            var hostname = server.TryGetProperty("hostname", out var h) ? h.GetString() ?? string.Empty : string.Empty;
-            if (hostname.Length == 0)
+            var servers = new List<ArrServerConnection>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var info in ordered)
             {
-                return CalendarError(404, "No " + service + " host is configured in Seerr");
+                var hostname = info.Element.TryGetProperty("hostname", out var h) ? h.GetString() ?? string.Empty : string.Empty;
+                if (hostname.Length == 0)
+                {
+                    _logger.Debug("Skipped the " + service + " server " + info.Name + ": no host is set for it in Seerr");
+                    continue;
+                }
+
+                var apiKey = info.Element.TryGetProperty("apiKey", out var k) ? k.GetString() ?? string.Empty : string.Empty;
+                var bases = ArrCalendarBases(info.Element, isSonarr);
+                if (seen.Add(bases[0] + "|" + apiKey)) servers.Add(new ArrServerConnection(info, bases, apiKey));
             }
 
+            return servers.Count == 0
+                ? (null, CalendarError(404, "No " + service + " host is configured in Seerr"))
+                : (servers, null);
+        }
+
+        private sealed class ArrServerConnection
+        {
+            public ArrServerConnection(ArrServerInfo info, List<string> bases, string apiKey)
+            {
+                Info = info;
+                Bases = bases;
+                ApiKey = apiKey;
+            }
+
+            public ArrServerInfo Info { get; }
+
+            public string Id => Info.Id;
+
+            public List<string> Bases { get; }
+
+            public string ApiKey { get; }
+        }
+
+        private static bool IsTrue(JsonElement element, string property) =>
+            element.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.True;
+
+        /// <summary>
+        /// Where the server can be reached: the address Seerr itself uses, then the External URL set
+        /// for it in Seerr, which is often the only one that resolves outside Seerr's own network.
+        /// </summary>
+        internal static List<string> ArrCalendarBases(JsonElement server, bool isSonarr)
+        {
+            var hostname = server.TryGetProperty("hostname", out var h) ? h.GetString() ?? string.Empty : string.Empty;
             var port = server.TryGetProperty("port", out var p) && p.TryGetInt32(out var portValue)
                 ? portValue
                 : (isSonarr ? 8989 : 7878);
-            var useSsl = server.TryGetProperty("useSsl", out var ssl) && ssl.ValueKind == JsonValueKind.True;
+            var protocol = IsTrue(server, "useSsl") ? "https" : "http";
             var baseUrl = (server.TryGetProperty("baseUrl", out var b) ? b.GetString() : null)?.TrimEnd('/') ?? string.Empty;
-            var apiKey = server.TryGetProperty("apiKey", out var k) ? k.GetString() ?? string.Empty : string.Empty;
+            var bases = new List<string> { protocol + "://" + hostname + ":" + port + baseUrl };
 
-            var protocol = useSsl ? "https" : "http";
-            var startDate = string.IsNullOrWhiteSpace(start) ? DateTime.UtcNow.ToString("yyyy-MM-dd") : start;
-            var endDate = string.IsNullOrWhiteSpace(end) ? DateTime.UtcNow.AddDays(90).ToString("yyyy-MM-dd") : end;
-            var query = "start=" + Uri.EscapeDataString(startDate) + "&end=" + Uri.EscapeDataString(endDate);
-            if (isSonarr)
+            var externalUrl = (server.TryGetProperty("externalUrl", out var e) && e.ValueKind == JsonValueKind.String
+                ? e.GetString()
+                : null)?.Trim().TrimEnd('/');
+            if (Uri.TryCreate(externalUrl, UriKind.Absolute, out var external)
+                && (external.Scheme == Uri.UriSchemeHttp || external.Scheme == Uri.UriSchemeHttps)
+                && !string.Equals(externalUrl, bases[0], StringComparison.OrdinalIgnoreCase))
             {
-                query += "&includeSeries=true";
+                bases.Add(externalUrl!);
             }
-            var url = protocol + "://" + hostname + ":" + port + baseUrl + "/api/v3/calendar?" + query;
+
+            return bases;
+        }
+
+        internal static async Task<SeerrProxyResponse> FetchArrCalendarAsync(
+            Func<HttpClient> createClient,
+            ILogger logger,
+            string service,
+            IReadOnlyList<string> bases,
+            string apiKey,
+            string query,
+            Func<string, Task<IPAddress[]>>? resolveHost = null) =>
+            await TrySendArrAsync(createClient, logger, service, bases, apiKey, HttpMethod.Get, "api/v3/calendar?" + query, null, resolveHost).ConfigureAwait(false)
+                ?? CalendarError(502, "Could not reach the " + service + " server");
+
+        /// <summary>
+        /// Asks each address in turn and returns the first answer. Only a server that can't be reached
+        /// moves on to the next address, so an error the server itself sends back is passed on as is.
+        /// Null when no address could be reached.
+        /// </summary>
+        internal static async Task<SeerrProxyResponse?> TrySendArrAsync(
+            Func<HttpClient> createClient,
+            ILogger logger,
+            string service,
+            IReadOnlyList<string> bases,
+            string apiKey,
+            HttpMethod method,
+            string pathAndQuery,
+            byte[]? jsonBody,
+            Func<string, Task<IPAddress[]>>? resolveHost = null,
+            CancellationToken cancellationToken = default)
+        {
+            Exception? lastError = null;
+            for (var i = 0; i < bases.Count; i++)
+            {
+                var baseUrl = bases[i];
+                // The External URL can point anywhere, so the API key only goes to it encrypted or on the
+                // local network.
+                if (i > 0 && !await CanSendApiKeyAsync(baseUrl, resolveHost ?? (host => ResolveHostAsync(host, cancellationToken))).ConfigureAwait(false))
+                {
+                    logger.Error("Skipped the " + service + " External URL " + baseUrl +
+                        " because it uses plain http and isn't on the local network, so the API key would travel unencrypted");
+                    continue;
+                }
+
+                try
+                {
+                    using var client = createClient();
+                    client.Timeout = TimeSpan.FromSeconds(15);
+                    using var request = new HttpRequestMessage(method, baseUrl + "/" + pathAndQuery);
+                    request.Headers.Add("X-Api-Key", apiKey);
+                    if (jsonBody != null)
+                    {
+                        request.Content = new ByteArrayContent(jsonBody);
+                        request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/json");
+                    }
+
+                    using var arrResponse = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+                    var arrBody = await arrResponse.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
+                    return new SeerrProxyResponse
+                    {
+                        StatusCode = (int)arrResponse.StatusCode,
+                        Body = arrBody,
+                        ContentType = arrResponse.Content.Headers.ContentType?.ToString() ?? "application/json"
+                    };
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    logger.Debug("Could not reach " + service + " at " + baseUrl + ": " + ex.Message);
+                    lastError = ex;
+                }
+            }
+
+            logger.Error("Failed to reach " + service + ": " + lastError?.Message);
+            return null;
+        }
+
+        // .NET Standard's DNS lookup takes no cancellation, so a cancelled one is left behind and
+        // counts as not resolving, which keeps the API key from going out.
+        private static async Task<IPAddress[]> ResolveHostAsync(string host, CancellationToken cancellationToken)
+        {
+            var lookup = Dns.GetHostAddressesAsync(host);
+            if (!cancellationToken.CanBeCanceled) return await lookup.ConfigureAwait(false);
+
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (await Task.WhenAny(lookup, Task.Delay(Timeout.Infinite, wait.Token)).ConfigureAwait(false) != lookup)
+            {
+                _ = lookup.ContinueWith(t => t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                throw new OperationCanceledException(cancellationToken);
+            }
+
+            wait.Cancel();
+            return await lookup.ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// True for https, and for plain http only when every address the host resolves to is on the
+        /// local network. A host that doesn't resolve counts as not local.
+        /// </summary>
+        internal static async Task<bool> CanSendApiKeyAsync(string baseUrl, Func<string, Task<IPAddress[]>> resolveHost)
+        {
+            var uri = new Uri(baseUrl);
+            if (uri.Scheme == Uri.UriSchemeHttps) return true;
 
             try
             {
-                using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
-                using var request = new HttpRequestMessage(HttpMethod.Get, url);
-                request.Headers.Add("X-Api-Key", apiKey);
-                using var arrResponse = await client.SendAsync(request).ConfigureAwait(false);
-                var arrBody = await arrResponse.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
-                return new SeerrProxyResponse
-                {
-                    StatusCode = (int)arrResponse.StatusCode,
-                    Body = arrBody,
-                    ContentType = arrResponse.Content.Headers.ContentType?.ToString() ?? "application/json"
-                };
+                var addresses = await resolveHost(uri.IdnHost).ConfigureAwait(false);
+                return addresses.Length > 0 && addresses.All(IsLocalNetworkAddress);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                _logger.Error("Failed to fetch " + service + " calendar: " + ex.Message);
-                return CalendarError(502, "Could not reach the " + service + " server");
+                return false;
             }
+        }
+
+        /// <summary>
+        /// Loopback, link-local, the private IPv4 ranges, IPv6 unique local, and 100.64.0.0/10, which
+        /// Tailscale and carrier-grade NAT use and which never routes over the open internet.
+        /// </summary>
+        internal static bool IsLocalNetworkAddress(IPAddress address)
+        {
+            if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+            if (IPAddress.IsLoopback(address)) return true;
+
+            var bytes = address.GetAddressBytes();
+            if (address.AddressFamily == AddressFamily.InterNetworkV6)
+            {
+                return address.IsIPv6LinkLocal || (bytes[0] & 0xFE) == 0xFC;
+            }
+
+            return bytes[0] == 10
+                || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31)
+                || (bytes[0] == 192 && bytes[1] == 168)
+                || (bytes[0] == 169 && bytes[1] == 254)
+                || (bytes[0] == 100 && bytes[1] >= 64 && bytes[1] <= 127);
         }
 
         private static SeerrProxyResponse CalendarError(int statusCode, string message) => new SeerrProxyResponse
@@ -835,5 +1160,8 @@ namespace Emby.Plugins.Moonfin.Services
         public int StatusCode { get; set; }
         public byte[]? Body { get; set; }
         public string ContentType { get; set; } = "application/json";
+
+        /// <summary>A merged arr answer that's missing a server that couldn't be read. Not cached.</summary>
+        public bool Partial { get; set; }
     }
 }

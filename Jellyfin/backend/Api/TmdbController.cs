@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Moonfin.Server.Services;
+using Moonfin.Tmdb;
 
 namespace Moonfin.Server.Api;
 
@@ -32,6 +33,8 @@ public class TmdbController : ControllerBase
     // Cache: key = "tmdbId" => (response, timestamp)
     private static readonly ConcurrentDictionary<string, (TmdbNextEpisodeResponse Response, DateTimeOffset CachedAt)> _nextEpisodeCache = new();
     private static readonly TimeSpan NextEpisodeCacheTtl = TimeSpan.FromHours(6);
+    private static readonly ConcurrentDictionary<string, (TmdbPersonLinksResponse Response, DateTimeOffset CachedAt)> _personLinksCache = new();
+    private static readonly ConcurrentDictionary<string, (TmdbReviewsResponse Response, DateTimeOffset CachedAt)> _reviewsCache = new();
 
     private static TimeSpan StudioCacheMaxAge =>
         TimeSpan.FromDays(MoonfinPlugin.Instance?.Configuration?.StudioLogosMaxAgeDays ?? 30);
@@ -363,6 +366,202 @@ public class TmdbController : ControllerBase
     }
 
     /// <summary>
+    /// A person's IMDb id, official site and social accounts as TMDB lists them, for the links
+    /// on the person page.
+    /// </summary>
+    /// <param name="tmdbId">TMDB person ID.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    [HttpGet("PersonLinks")]
+    [Authorize]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<TmdbPersonLinksResponse>> GetPersonLinks(
+        [FromQuery] string tmdbId,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(tmdbId))
+        {
+            return BadRequest(new { Error = "Missing required parameter: tmdbId" });
+        }
+
+        var apiKey = await GetUserApiKey();
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return Ok(new TmdbPersonLinksResponse
+            {
+                Success = false,
+                Error = "No TMDB API key configured. Add your key in Moonfin Settings, or ask your server admin to set a server-wide key."
+            });
+        }
+
+        var cacheKey = tmdbId.Trim();
+        if (_personLinksCache.TryGetValue(cacheKey, out var cached) && DateTimeOffset.UtcNow - cached.CachedAt < CacheTtl)
+        {
+            return Ok(cached.Response);
+        }
+
+        try
+        {
+            var url = $"https://api.themoviedb.org/3/person/{Uri.EscapeDataString(cacheKey)}?append_to_response=external_ids";
+            var client = CreateClient();
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            ApplyAuth(request, apiKey);
+
+            using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+
+            if ((int)response.StatusCode == 429)
+            {
+                return Ok(new TmdbPersonLinksResponse
+                {
+                    Success = false,
+                    Error = "TMDB rate limit reached. Try again later."
+                });
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return Ok(new TmdbPersonLinksResponse
+                {
+                    Success = false,
+                    Error = $"TMDB returned status {(int)response.StatusCode}"
+                });
+            }
+
+            var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            var links = TmdbPersonLinks.Parse(doc.RootElement);
+
+            var result = new TmdbPersonLinksResponse
+            {
+                Success = true,
+                ImdbId = links.ImdbId,
+                Homepage = links.Homepage,
+                Instagram = links.Instagram,
+                Twitter = links.Twitter,
+                Facebook = links.Facebook,
+                TikTok = links.TikTok,
+                YouTube = links.YouTube
+            };
+
+            _personLinksCache[cacheKey] = (result, DateTimeOffset.UtcNow);
+            return Ok(result);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return Ok(new TmdbPersonLinksResponse
+            {
+                Success = false,
+                Error = $"Failed to fetch from TMDB: {ex.Message}"
+            });
+        }
+    }
+
+    /// <summary>
+    /// Returns TMDB's user reviews for a movie or show, in the viewer's language when TMDB has
+    /// any in it and in English otherwise.
+    /// </summary>
+    [HttpGet("Reviews")]
+    [Authorize]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    public async Task<ActionResult<TmdbReviewsResponse>> GetReviews(
+        [FromQuery] string tmdbId,
+        [FromQuery] string? type,
+        [FromQuery] string? language,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(tmdbId))
+        {
+            return BadRequest(new { Error = "Missing required parameter: tmdbId" });
+        }
+
+        var apiKey = await GetUserApiKey();
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return Ok(new TmdbReviewsResponse
+            {
+                Success = false,
+                Error = "No TMDB API key configured. Add your key in Moonfin Settings, or ask your server admin to set a server-wide key."
+            });
+        }
+
+        var mediaType = string.Equals(type?.Trim(), "tv", StringComparison.OrdinalIgnoreCase) ? "tv" : "movie";
+        var lang = TmdbReview.RequestLanguage(language);
+        var cacheKey = $"{mediaType}:{tmdbId.Trim()}:{lang}";
+        if (_reviewsCache.TryGetValue(cacheKey, out var cached) && DateTimeOffset.UtcNow - cached.CachedAt < CacheTtl)
+        {
+            return Ok(cached.Response);
+        }
+
+        try
+        {
+            var result = await FetchReviewsAsync(mediaType, tmdbId.Trim(), lang, apiKey, cancellationToken);
+            if (result.Success && TmdbReview.ShouldAskInEnglish(result.TotalResults, lang))
+            {
+                result = await FetchReviewsAsync(mediaType, tmdbId.Trim(), "en-US", apiKey, cancellationToken);
+            }
+
+            if (result.Success)
+            {
+                _reviewsCache[cacheKey] = (result, DateTimeOffset.UtcNow);
+            }
+
+            return Ok(result);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return Ok(new TmdbReviewsResponse
+            {
+                Success = false,
+                Error = $"Failed to fetch from TMDB: {ex.Message}"
+            });
+        }
+    }
+
+    private async Task<TmdbReviewsResponse> FetchReviewsAsync(
+        string mediaType,
+        string tmdbId,
+        string language,
+        string apiKey,
+        CancellationToken cancellationToken)
+    {
+        var url = $"https://api.themoviedb.org/3/{mediaType}/{Uri.EscapeDataString(tmdbId)}/reviews?language={Uri.EscapeDataString(language)}";
+        var client = CreateClient();
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        ApplyAuth(request, apiKey);
+
+        using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        if ((int)response.StatusCode == 429)
+        {
+            return new TmdbReviewsResponse { Success = false, Error = "TMDB rate limit reached. Try again later." };
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            return new TmdbReviewsResponse { Success = false, Error = $"TMDB returned status {(int)response.StatusCode}" };
+        }
+
+        var json = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+        using var doc = JsonDocument.Parse(json);
+        return new TmdbReviewsResponse
+        {
+            Success = true,
+            TotalResults = TmdbReview.TotalResults(doc.RootElement),
+            Reviews = TmdbReview.ParseList(doc.RootElement)
+        };
+    }
+
+    /// <summary>
     /// Returns the TMDB production companies (studios) for a movie or show, serving
     /// from the server-side cache and filling it from TMDB on a miss. Each company
     /// reports whether a logo is available via <c>StudioImage/{companyId}</c>.
@@ -414,6 +613,18 @@ public class TmdbController : ControllerBase
         {
             return Ok(new StudioCompaniesResponse { Success = false, Error = $"Failed to fetch from TMDB: {ex.Message}" });
         }
+    }
+
+    /// <summary>
+    /// Lists every cached studio and network that has a logo. A studio item carries
+    /// no TMDB id, so clients match it to an entry here by name.
+    /// </summary>
+    [HttpGet("StudioLogos")]
+    [Authorize]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult<StudioCompaniesResponse> GetStudioLogos()
+    {
+        return Ok(new StudioCompaniesResponse { Success = true, Companies = _studioCache.GetCompaniesWithLogos() });
     }
 
     /// <summary>
@@ -481,6 +692,36 @@ public class TmdbController : ControllerBase
         var imageScheme = string.Equals(scheme, "http", StringComparison.OrdinalIgnoreCase) ? "http" : "https";
         Response.Headers["Cache-Control"] = "public,max-age=86400";
         return Redirect($"{imageScheme}://image.tmdb.org/t/p/w1280{path}");
+    }
+
+    /// <summary>
+    /// The overview, score, genres, runtime, logo, plain backdrop and trailer TMDB holds for a
+    /// movie or show the server doesn't have, so a client can show it like a library title.
+    /// Image paths are TMDB paths.
+    /// </summary>
+    /// <param name="type">movie or tv.</param>
+    /// <param name="tmdbId">TMDB id of the title.</param>
+    /// <param name="imdbId">IMDb id, used when there is no TMDB id.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    [HttpGet("Details")]
+    [Authorize]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<TmdbTitleDetails>> GetDetails(
+        [FromQuery] string? type,
+        [FromQuery] long? tmdbId,
+        [FromQuery] string? imdbId,
+        CancellationToken cancellationToken)
+    {
+        var apiKey = await GetUserApiKey();
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return NotFound();
+        }
+
+        var mediaType = string.Equals(type, "tv", StringComparison.OrdinalIgnoreCase) ? "tv" : "movie";
+        var details = await _thumbs.GetDetailsAsync(mediaType, tmdbId, imdbId, apiKey, cancellationToken);
+        return details == null ? NotFound() : Ok(details);
     }
 
     private async Task<string?> GetUserApiKey()
@@ -626,6 +867,55 @@ public class TmdbNextEpisodeResponse
 
     [JsonPropertyName("name")]
     public string? Name { get; set; }
+}
+
+/// <summary>
+/// A person's links returned to the client. Each account is a handle or id, null when TMDB
+/// has none.
+/// </summary>
+public class TmdbPersonLinksResponse
+{
+    [JsonPropertyName("success")]
+    public bool Success { get; set; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; set; }
+
+    [JsonPropertyName("imdbId")]
+    public string? ImdbId { get; set; }
+
+    [JsonPropertyName("homepage")]
+    public string? Homepage { get; set; }
+
+    [JsonPropertyName("instagram")]
+    public string? Instagram { get; set; }
+
+    [JsonPropertyName("twitter")]
+    public string? Twitter { get; set; }
+
+    [JsonPropertyName("facebook")]
+    public string? Facebook { get; set; }
+
+    [JsonPropertyName("tiktok")]
+    public string? TikTok { get; set; }
+
+    [JsonPropertyName("youtube")]
+    public string? YouTube { get; set; }
+}
+
+public class TmdbReviewsResponse
+{
+    [JsonPropertyName("success")]
+    public bool Success { get; set; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; set; }
+
+    [JsonPropertyName("totalResults")]
+    public int TotalResults { get; set; }
+
+    [JsonPropertyName("reviews")]
+    public List<TmdbReview> Reviews { get; set; } = new();
 }
 
 // ===== Raw TMDB API Models =====

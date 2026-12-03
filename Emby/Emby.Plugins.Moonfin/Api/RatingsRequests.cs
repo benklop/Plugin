@@ -14,6 +14,13 @@ namespace Emby.Plugins.Moonfin.Api
         public string? Profile { get; set; }
     }
 
+    [Route("/Moonfin/MdbList/WatchingNow", "GET")]
+    [Authenticated]
+    public class GetMdbListWatchingNowRequest : IReturn<object>
+    {
+        public string? Profile { get; set; }
+    }
+
     [Route("/Moonfin/MdbList/KeyInfo", "GET")]
     [Authenticated(Roles = "Admin")]
     public class GetMdbListKeyInfoRequest : IReturn<object>
@@ -53,6 +60,12 @@ namespace Emby.Plugins.Moonfin.Api
         public string? Type { get; set; }
     }
 
+    [Route("/Moonfin/Tmdb/StudioLogos", "GET")]
+    [Authenticated]
+    public class GetStudioLogosRequest : IReturn<object>
+    {
+    }
+
     [Route("/Moonfin/Tmdb/StudioImage/{CompanyId}", "GET")]
     [Authenticated]
     public class GetStudioImageRequest : IReturn<object>
@@ -72,10 +85,35 @@ namespace Emby.Plugins.Moonfin.Api
         public string? Scheme { get; set; }
     }
 
+    [Route("/Moonfin/Tmdb/Details", "GET")]
+    [Authenticated]
+    public class GetTmdbDetailsRequest : IReturn<object>
+    {
+        public string? Type { get; set; }
+        public long? TmdbId { get; set; }
+        public string? ImdbId { get; set; }
+    }
+
     [Route("/Moonfin/Tmdb/NextEpisode", "GET")]
     [Authenticated]
     public class GetTmdbNextEpisodeRequest : IReturn<object>
     {
         public string? TmdbId { get; set; }
+    }
+
+    [Route("/Moonfin/Tmdb/PersonLinks", "GET")]
+    [Authenticated]
+    public class GetTmdbPersonLinksRequest : IReturn<object>
+    {
+        public string? TmdbId { get; set; }
+    }
+
+    [Route("/Moonfin/Tmdb/Reviews", "GET")]
+    [Authenticated]
+    public class GetTmdbReviewsRequest : IReturn<object>
+    {
+        public string? TmdbId { get; set; }
+        public string? Type { get; set; }
+        public string? Language { get; set; }
     }
 }

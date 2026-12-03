@@ -1,7 +1,18 @@
+using Jellyfin.Data.Events.Users;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Events;
 using MediaBrowser.Controller.Plugins;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Moonfin.Bookmarks;
+using Moonfin.Calendar;
+using Moonfin.Games;
+using Moonfin.LiveTv;
+using Moonfin.MiniGames;
+using Moonfin.Pin;
+using Moonfin.Romm;
 using Moonfin.Server.Services;
+using Moonfin.WatchParty;
 
 namespace Moonfin.Server;
 
@@ -14,6 +25,14 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
     public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
     {
         serviceCollection.AddSingleton<MoonfinSettingsService>();
+        serviceCollection.AddSingleton<IUserDirectory, UserDirectory>();
+        serviceCollection.AddSingleton<DefaultHiddenLibraries>();
+        serviceCollection.AddScoped<IEventConsumer<UserCreatedEventArgs>, DefaultHiddenLibrariesOnUserCreated>();
+        serviceCollection.AddSingleton<IPinStore, FilePinStore>();
+        serviceCollection.AddSingleton<PinService>(sp => new PinService(sp.GetRequiredService<IPinStore>()));
+        serviceCollection.AddSingleton(_ => new MiniGameScoreService(new FileMiniGameScoreStore(
+            Path.Combine(MoonfinPlugin.ResolveDataFolderPath(), "minigames"),
+            new JellyfinStateFile())));
         serviceCollection.AddSingleton<MoonfinThemeValidator>();
         serviceCollection.AddSingleton<MoonfinThemeStore>();
         serviceCollection.AddSingleton<SeerrSessionService>();
@@ -25,7 +44,6 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<SeerrProvisioningService>();
         serviceCollection.AddSingleton<MdbListCacheService>();
         serviceCollection.AddSingleton<MdbListListsCacheService>();
-        serviceCollection.AddSingleton<ImdbListsCacheService>();
         serviceCollection.AddSingleton<StudioLogoCacheService>();
         serviceCollection.AddSingleton<StudioLogoFetchService>();
         serviceCollection.AddSingleton<AnimeMarkerDiagnosticLog>();
@@ -47,6 +65,18 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<CustomRowCacheService>();
         serviceCollection.AddSingleton<CustomRowFetchService>();
         serviceCollection.AddSingleton<CollectionOrderService>();
+        serviceCollection.AddSingleton(provider => new RommSource(
+            () =>
+            {
+                var config = MoonfinPlugin.Instance?.Configuration;
+                return config == null
+                    ? null
+                    : RommSettings.From(config.GamesRommUrl, config.GamesRommToken, config.GamesRommLibraryId);
+            },
+            () => provider.GetRequiredService<IHttpClientFactory>().CreateClient(),
+            GameSystemCoreResolver.RommRules,
+            accountsFolder: Path.Combine(MoonfinPlugin.ResolveDataFolderPath(), "romm-accounts")));
+        serviceCollection.AddSingleton(provider => new RommSaveSync(provider.GetRequiredService<RommSource>()));
         serviceCollection.AddSingleton<GamesService>();
         serviceCollection.AddSingleton<GameSavesService>();
         // MoonfinPlugin.ResolveDataFolderPath() must be called INSIDE each factory lambda, not
@@ -69,7 +99,18 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<RdbService>();
         serviceCollection.AddSingleton<GameThumbService>();
         serviceCollection.AddSingleton<LaunchBoxService>();
-        serviceCollection.AddSingleton<UserBookmarksService>();
+        serviceCollection.AddSingleton(_ => new UserBookmarkStore(
+            Path.Combine(MoonfinPlugin.ResolveDataFolderPath(), "Bookmarks"),
+            new JellyfinStateFile()));
+        serviceCollection.AddSingleton<SmartSearchService>();
+        serviceCollection.AddSingleton<WatchPartyHost>();
+        serviceCollection.AddSingleton(provider =>
+        {
+            var engine = new WatchPartyEngine(provider.GetRequiredService<WatchPartyHost>(), WatchPartyHost.Settings);
+            engine.StartTimer();
+            return engine;
+        });
+        serviceCollection.AddSingleton<SocketRelayManager>();
         serviceCollection.AddHttpClient();
 
         // The custom row scrapes need a browser user agent to get a normal page back, and a
@@ -89,10 +130,52 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         // Auto-register the Seerr webhook shortly after startup when an admin session exists.
         serviceCollection.AddHostedService<SeerrProvisioningStartupService>();
         serviceCollection.AddHostedService<NewMediaNotifier>();
+        serviceCollection.AddSingleton(_ => new CalendarReminderStore(
+            Path.Combine(MoonfinPlugin.ResolveDataFolderPath(), "calendar-reminders"),
+            new JellyfinStateFile()));
+        serviceCollection.AddHostedService<CalendarReminderNotifier>();
+        serviceCollection.AddSingleton(_ => new StuckDownloadStore(
+            Path.Combine(MoonfinPlugin.ResolveDataFolderPath(), "seerr-stuck-downloads.json"),
+            new JellyfinStateFile()));
         serviceCollection.AddHostedService(provider => provider.GetRequiredService<GameArtworkReconciliationService>());
+
+        // Incomplete Live TV recordings
+        serviceCollection.AddSingleton<JellyfinLiveTvRecordingHost>();
+        serviceCollection.AddSingleton<ILiveTvRecordingHost>(provider => provider.GetRequiredService<JellyfinLiveTvRecordingHost>());
+        serviceCollection.AddScoped<IEventConsumer<UserDeletedEventArgs>, RecordingHostUserDeletedConsumer>();
+        serviceCollection.AddSingleton(provider => new IncompleteRecordingService(
+            provider.GetRequiredService<ILiveTvRecordingHost>(),
+            new JellyfinRecordingLog(provider.GetRequiredService<ILogger<IncompleteRecordingService>>()),
+            new JellyfinStateFile(),
+            () => DateTime.UtcNow,
+            Path.Combine(MoonfinPlugin.ResolveDataFolderPath(), IncompleteRecordingService.StoreFileName),
+            IncompleteRecordingConfig.Read,
+            provider.GetRequiredService<RecordingOwnershipService>()));
+        serviceCollection.AddSingleton(provider => new IncompleteRecordingWatcher(
+            provider.GetRequiredService<IncompleteRecordingService>(),
+            provider.GetRequiredService<ILiveTvRecordingHost>(),
+            new JellyfinRecordingLog(provider.GetRequiredService<ILogger<IncompleteRecordingWatcher>>())));
+        serviceCollection.AddHostedService<IncompleteRecordingHostedService>();
+
+        // Who owns each Live TV timer, series rule and recording (My Recordings)
+        serviceCollection.AddSingleton(provider => new RecordingOwnershipService(
+            provider.GetRequiredService<ILiveTvRecordingHost>(),
+            new JellyfinRecordingLog(provider.GetRequiredService<ILogger<RecordingOwnershipService>>()),
+            new JellyfinStateFile(),
+            () => DateTime.UtcNow,
+            RecordingOwnershipConfig.StorePath,
+            RecordingOwnershipConfig.Enabled));
+        serviceCollection.AddSingleton(provider => new RecordingOwnershipWatcher(
+            provider.GetRequiredService<ILiveTvRecordingHost>(),
+            provider.GetRequiredService<RecordingOwnershipService>(),
+            new JellyfinRecordingLog(provider.GetRequiredService<ILogger<RecordingOwnershipWatcher>>())));
+        serviceCollection.AddHostedService<RecordingOwnershipHostedService>();
 
         // Recommendations / Similar Items
         serviceCollection.AddSingleton<MoonfinSimilarItemsService>();
         serviceCollection.AddHostedService<MoonfinSimilarItemsProviderManager>();
+
+        // Sweeps idle websocket relays and closes them all on shutdown.
+        serviceCollection.AddHostedService<SocketRelaySweepService>();
     }
 }

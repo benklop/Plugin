@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -7,14 +8,17 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Emby.Plugins.Moonfin.Api;
+using Emby.Plugins.Moonfin.Models;
 using MediaBrowser.Controller.Configuration;
+using MediaBrowser.Model.Logging;
+using Moonfin.Tmdb;
 
 namespace Emby.Plugins.Moonfin.Services
 {
     /// <summary>
-    /// Picks the wide image a client shows for a movie or show the server doesn't have. It prefers
-    /// a backdrop in the metadata language, since those carry the title the way a library thumb
-    /// does, and falls back to the main backdrop.
+    /// Reads what a client shows for a movie or show the server doesn't have. The wide image
+    /// prefers a backdrop in the metadata language, since those carry the title the way a library
+    /// thumb does, and falls back to the main backdrop. The details come from the same call.
     /// </summary>
     public class TmdbThumbService
     {
@@ -22,14 +26,61 @@ namespace Emby.Plugins.Moonfin.Services
 
         private readonly IServerConfigurationManager _configManager;
         private readonly TmdbRatingService _ratings;
+        private readonly ILogger _logger;
         private readonly HttpClient _client = MoonfinHttp.CreateClient(TimeSpan.FromSeconds(15), "Moonfin/1.0");
-        private readonly ConcurrentDictionary<string, (string? Path, DateTimeOffset CachedAt)> _cache =
-            new ConcurrentDictionary<string, (string?, DateTimeOffset)>();
+        private readonly ConcurrentDictionary<string, (Entry? Value, DateTimeOffset CachedAt)> _cache =
+            new ConcurrentDictionary<string, (Entry?, DateTimeOffset)>();
 
-        public TmdbThumbService(IServerConfigurationManager configManager, TmdbRatingService ratings)
+        public TmdbThumbService(IServerConfigurationManager configManager, TmdbRatingService ratings, ILogger logger)
         {
             _configManager = configManager;
             _ratings = ratings;
+            _logger = logger;
+        }
+
+        /// <summary>
+        /// Gives items from outside lists the overview, genres and runtime TMDB holds for them, so
+        /// a focused card can describe the title the way it does a library one. Only items without
+        /// an overview are looked up, and nothing happens without a key.
+        /// </summary>
+        public async Task FillDetailsAsync(IReadOnlyList<CustomRowItem> items, string? apiKey, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(apiKey)) return;
+
+            var pending = items.Where(i => string.IsNullOrEmpty(i.Overview)).ToList();
+            if (pending.Count == 0) return;
+
+            using var gate = new SemaphoreSlim(TmdbRatingService.Parallelism);
+            await Task.WhenAll(pending.Select(async item =>
+            {
+                await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    long? tmdbId = long.TryParse(item.ProviderIds?.Tmdb, out var parsed) ? parsed : (long?)null;
+                    var details = await GetDetailsAsync(TmdbRatingService.MediaTypeOf(item), tmdbId, item.ProviderIds?.Imdb, apiKey!, cancellationToken).ConfigureAwait(false);
+                    if (details != null) ApplyDetails(item, details);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.Debug("Could not look up details for " + item.Name + ": " + ex.Message);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            })).ConfigureAwait(false);
+        }
+
+        /// <summary>Fills in whatever the item is missing from what TMDB holds for it.</summary>
+        internal static void ApplyDetails(CustomRowItem item, TmdbTitleDetails details)
+        {
+            if (string.IsNullOrEmpty(item.Overview)) item.Overview = details.Overview;
+            if ((item.Genres == null || item.Genres.Count == 0) && details.Genres.Count > 0) item.Genres = details.Genres.ToList();
+            if (item.RunTimeTicks == null) item.RunTimeTicks = details.RunTimeTicks;
         }
 
         /// <summary>
@@ -37,6 +88,20 @@ namespace Emby.Plugins.Moonfin.Services
         /// is only used when there is no TMDB id.
         /// </summary>
         public async Task<string?> GetPathAsync(string mediaType, long? tmdbId, string? imdbId, string apiKey, CancellationToken cancellationToken)
+        {
+            return (await GetEntryAsync(mediaType, tmdbId, imdbId, apiKey, cancellationToken).ConfigureAwait(false))?.ThumbPath;
+        }
+
+        /// <summary>
+        /// The overview, score, logo and trailer TMDB holds for the title in the server's metadata
+        /// language, or null when TMDB doesn't know it.
+        /// </summary>
+        public async Task<TmdbTitleDetails?> GetDetailsAsync(string mediaType, long? tmdbId, string? imdbId, string apiKey, CancellationToken cancellationToken)
+        {
+            return (await GetEntryAsync(mediaType, tmdbId, imdbId, apiKey, cancellationToken).ConfigureAwait(false))?.Details;
+        }
+
+        private async Task<Entry?> GetEntryAsync(string mediaType, long? tmdbId, string? imdbId, string apiKey, CancellationToken cancellationToken)
         {
             if (tmdbId == null && !string.IsNullOrWhiteSpace(imdbId))
             {
@@ -51,10 +116,10 @@ namespace Emby.Plugins.Moonfin.Services
 
             var key = mediaType + ":" + tmdbId;
             if (_cache.TryGetValue(key, out var cached) && DateTimeOffset.UtcNow - cached.CachedAt < CacheTtl)
-                return cached.Path;
+                return cached.Value;
 
             var language = MetadataLanguage(_configManager.Configuration.PreferredMetadataLanguage);
-            var url = "https://api.themoviedb.org/3/" + mediaType + "/" + tmdbId + "?append_to_response=images&include_image_language=" + language + ",null";
+            var url = "https://api.themoviedb.org/3/" + mediaType + "/" + tmdbId + "?" + TmdbTitleDetails.Query(language);
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
             MoonfinHttp.ApplyTmdbAuth(request, apiKey);
 
@@ -70,9 +135,9 @@ namespace Emby.Plugins.Moonfin.Services
                 if (!response.IsSuccessStatusCode) return null;
 
                 using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
-                var path = PickPath(doc.RootElement, language);
-                _cache[key] = (path, DateTimeOffset.UtcNow);
-                return path;
+                var entry = new Entry(PickPath(doc.RootElement, language), TmdbTitleDetails.Parse(doc.RootElement, language));
+                _cache[key] = (entry, DateTimeOffset.UtcNow);
+                return entry;
             }
             catch (HttpRequestException)
             {
@@ -110,6 +175,19 @@ namespace Emby.Plugins.Moonfin.Services
             return titled.ValueKind == JsonValueKind.Object && titled.TryGetProperty("file_path", out var path) && path.ValueKind == JsonValueKind.String
                 ? path.GetString()
                 : null;
+        }
+
+        private sealed class Entry
+        {
+            public Entry(string? thumbPath, TmdbTitleDetails details)
+            {
+                ThumbPath = thumbPath;
+                Details = details;
+            }
+
+            public string? ThumbPath { get; }
+
+            public TmdbTitleDetails Details { get; }
         }
     }
 }

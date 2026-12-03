@@ -3,9 +3,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.LiveTv;
 using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Logging;
+using MediaBrowser.Model.Tasks;
+using Moonfin.LiveTv;
 
 namespace Emby.Plugins.Moonfin
 {
@@ -18,9 +21,18 @@ namespace Emby.Plugins.Moonfin
         private readonly IUserDataManager _userDataManager;
         private readonly ISessionManager _sessionManager;
         private readonly IServerApplicationHost _appHost;
+        private readonly ILiveTvManager _liveTvManager;
+        private readonly ITaskManager _taskManager;
         private Services.NewMediaNotifier? _newMediaNotifier;
+        private Services.CalendarReminderNotifier? _calendarReminders;
+        private Services.DefaultHiddenLibraries? _hiddenLibraries;
+        private Services.EmbyLiveTvRecordingHost? _recordingHost;
+        private IncompleteRecordingWatcher? _recordingWatcher;
+        private RecordingOwnershipWatcher? _ownershipWatcher;
+        private Task? _ownershipRun;
+        private CancellationTokenSource? _recordingStop;
 
-        public ServerEntryPoint(ILogManager logManager, ILibraryManager libraryManager, IUserManager userManager, IUserDataManager userDataManager, ISessionManager sessionManager, IServerApplicationHost appHost)
+        public ServerEntryPoint(ILogManager logManager, ILibraryManager libraryManager, IUserManager userManager, IUserDataManager userDataManager, ISessionManager sessionManager, IServerApplicationHost appHost, ILiveTvManager liveTvManager, ITaskManager taskManager)
         {
             _logManager = logManager;
             _libraryManager = libraryManager;
@@ -28,6 +40,8 @@ namespace Emby.Plugins.Moonfin
             _userDataManager = userDataManager;
             _sessionManager = sessionManager;
             _appHost = appHost;
+            _liveTvManager = liveTvManager;
+            _taskManager = taskManager;
         }
 
         public void Run()
@@ -40,8 +54,8 @@ namespace Emby.Plugins.Moonfin
             PluginServices.UserDataManager = _userDataManager;
             PluginServices.SessionManager = _sessionManager;
 
-            plugin.MigrateConfiguration();
             plugin.InitializeServices(_logManager, _appHost);
+            StartGameArtwork(plugin);
 
             // New-media notifications: ItemAdded -> coalesced websocket + push fan-out.
             var pushDelivery = plugin.PushDelivery;
@@ -57,6 +71,23 @@ namespace Emby.Plugins.Moonfin
                     _logManager.GetLogger("MoonfinNewMedia"));
                 _newMediaNotifier.Start();
             }
+
+            if (pushDelivery != null && newMediaSettings != null && plugin.CalendarReminders != null)
+            {
+                _calendarReminders = new Services.CalendarReminderNotifier(
+                    _libraryManager,
+                    _userManager,
+                    plugin.CalendarReminders,
+                    newMediaSettings,
+                    pushDelivery,
+                    _logManager.GetLogger("MoonfinCalendar"));
+                _calendarReminders.Start();
+            }
+
+            _hiddenLibraries = new Services.DefaultHiddenLibraries(_userManager, _logManager.GetLogger("Moonfin"));
+            PluginServices.HiddenLibraries = _hiddenLibraries;
+
+            StartIncompleteRecordings(plugin);
 
             // Heal user data files corrupted before atomic writes shipped. Fire and forget so
             // a slow disk can't hold up server startup, and never let it throw into boot.
@@ -86,10 +117,91 @@ namespace Emby.Plugins.Moonfin
             }
         }
 
+        private void StartGameArtwork(Plugin plugin)
+        {
+            var artwork = plugin.GameArtwork;
+            if (artwork == null) return;
+            artwork.TaskManager = _taskManager;
+            var logger = _logManager.GetLogger("MoonfinGames");
+            _ = Task.Run(async () =>
+            {
+                try { await artwork.StartAsync(CancellationToken.None).ConfigureAwait(false); }
+                catch (Exception ex) { logger.ErrorException("Starting game artwork reconciliation failed", ex); }
+            });
+        }
+
+        private void StartIncompleteRecordings(Plugin plugin)
+        {
+            var logger = _logManager.GetLogger("MoonfinLiveTvRecordings");
+            _recordingHost = new Services.EmbyLiveTvRecordingHost(_liveTvManager, _libraryManager, _userManager, _taskManager, logger);
+            var log = new Services.EmbyRecordingLog(logger);
+
+            // Built first so complete-showing requests can hand their owners to the timers they schedule.
+            var owners = new RecordingOwnershipService(
+                _recordingHost,
+                log,
+                new Services.EmbyStateFile(),
+                () => DateTime.UtcNow,
+                System.IO.Path.Combine(plugin.DataFolderPath, RecordingOwnershipService.StoreFileName),
+                () => Plugin.Instance?.Configuration?.LiveTvRecordingOwners ?? true);
+
+            // Published before anything runs, so the owners endpoints never answer 503 while Ping
+            // already reports the feature.
+            PluginServices.RecordingOwners = owners;
+            PluginServices.RecordingHost = _recordingHost;
+
+            var service = new IncompleteRecordingService(
+                _recordingHost,
+                log,
+                new Services.EmbyStateFile(),
+                () => DateTime.UtcNow,
+                System.IO.Path.Combine(plugin.DataFolderPath, IncompleteRecordingService.StoreFileName),
+                Services.IncompleteRecordingConfig.Read,
+                owners);
+            PluginServices.IncompleteRecordings = service;
+
+            _recordingWatcher = new IncompleteRecordingWatcher(service, _recordingHost, log);
+            _recordingStop = new CancellationTokenSource();
+            var watcher = _recordingWatcher;
+            var token = _recordingStop.Token;
+            _ = Task.Run(() => watcher.RunAsync(token));
+
+            _ownershipWatcher = new RecordingOwnershipWatcher(_recordingHost, owners, log);
+            var ownershipWatcher = _ownershipWatcher;
+            _ownershipRun = Task.Run(() => ownershipWatcher.RunAsync(token));
+        }
+
         public void Dispose()
         {
+            try { Plugin.Instance?.GameArtwork?.StopAsync(CancellationToken.None).GetAwaiter().GetResult(); }
+            catch (Exception ex) { _logManager.GetLogger("MoonfinGames").ErrorException("Stopping game artwork reconciliation failed", ex); }
+
             _newMediaNotifier?.Dispose();
             _newMediaNotifier = null;
+            _calendarReminders?.Dispose();
+            _calendarReminders = null;
+
+            _hiddenLibraries?.Dispose();
+            PluginServices.HiddenLibraries = null;
+
+            _recordingStop?.Cancel();
+
+            // The owners watcher and the events it already took finish before the service and its
+            // lock are disposed under them.
+            if (_ownershipWatcher != null)
+            {
+                try { Task.WhenAll(_ownershipRun ?? Task.CompletedTask, _ownershipWatcher.Idle).Wait(TimeSpan.FromSeconds(5)); }
+                catch (AggregateException) { /* Already logged by the watcher, or cancelled by the stop. */ }
+            }
+
+            _recordingHost?.Dispose();
+            _recordingWatcher?.Dispose();
+            _ownershipWatcher?.Dispose();
+            PluginServices.RecordingOwners?.Dispose();
+            PluginServices.RecordingOwners = null;
+            PluginServices.RecordingHost = null;
+            _recordingStop?.Dispose();
+            PluginServices.IncompleteRecordings = null;
         }
     }
 
@@ -100,5 +212,9 @@ namespace Emby.Plugins.Moonfin
         public static IUserManager? UserManager { get; set; }
         public static IUserDataManager? UserDataManager { get; set; }
         public static ISessionManager? SessionManager { get; set; }
+        public static IncompleteRecordingService? IncompleteRecordings { get; set; }
+        public static RecordingOwnershipService? RecordingOwners { get; set; }
+        public static ILiveTvRecordingHost? RecordingHost { get; set; }
+        public static Services.DefaultHiddenLibraries? HiddenLibraries { get; set; }
     }
 }

@@ -1,5 +1,8 @@
 using System.Reflection;
+using System.Text.Json.Serialization;
 using MediaBrowser.Model.Plugins;
+using Moonfin.Games;
+using Moonfin.PosterBadges;
 using Moonfin.Server.Models;
 
 namespace Moonfin.Server;
@@ -7,12 +10,18 @@ namespace Moonfin.Server;
 /// <summary>
 /// Admin-level plugin configuration for Moonfin.
 /// </summary>
-public class PluginConfiguration : BasePluginConfiguration
+public class PluginConfiguration : BasePluginConfiguration, IGamesConfig
 {
     /// <summary>
     /// Enable settings sync across Moonfin clients.
     /// </summary>
     public bool EnableSettingsSync { get; set; } = true;
+
+    /// <summary>
+    /// Enable the websocket relay for clients that can't open TLS sockets, such as Roku.
+    /// Lets them receive SyncPlay messages on https servers through long polling.
+    /// </summary>
+    public bool EnableSocketRelay { get; set; } = true;
 
     /// <summary>
     /// Enable Seerr integration for all users.
@@ -31,12 +40,6 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public string? SeerrDisplayName { get; set; }
 
-    // Legacy keys from before the Jellyseerr -> Seerr rename. Kept only so existing
-    // configs deserialize; MigrateLegacyKeys() copies them into the Seerr* keys on load.
-    public string? JellyseerrUrl { get; set; }
-    public bool JellyseerrEnabled { get; set; }
-    public string? JellyseerrDisplayName { get; set; }
-
     /// <summary>
     /// Shared secret Seerr must present (header or query) when calling the Moonfin
     /// webhook. Auto-generated on first load if empty.
@@ -49,6 +52,42 @@ public class PluginConfiguration : BasePluginConfiguration
     /// Example: https://jellyfin.example.com
     /// </summary>
     public string? PublicServerUrl { get; set; }
+
+    /// <summary>
+    /// Keeps the Sonarr and Radarr calendar to server admins.
+    /// </summary>
+    public bool CalendarAdminsOnly { get; set; }
+
+    /// <summary>
+    /// How many days before today the calendar can reach.
+    /// </summary>
+    public int CalendarDaysBack { get; set; } = 14;
+
+    /// <summary>
+    /// How many days after today the calendar can reach.
+    /// </summary>
+    public int CalendarDaysAhead { get; set; } = 90;
+
+    /// <summary>
+    /// How long an arr calendar answer is reused before the arr is asked again. 0 asks every time.
+    /// </summary>
+    public int CalendarCacheMinutes { get; set; } = 5;
+
+    /// <summary>
+    /// Also reads the 4K Sonarr and Radarr servers set up in Seerr for the calendar. When Seerr has
+    /// only 4K servers for Sonarr or for Radarr, those are read either way.
+    /// </summary>
+    public bool ArrInclude4kServers { get; set; } = true;
+
+    /// <summary>
+    /// Tells the requester and every admin when a Radarr or Sonarr download for a request gets stuck.
+    /// </summary>
+    public bool StuckDownloadNotify { get; set; }
+
+    /// <summary>
+    /// How many hours a download can sit stalled before it counts as stuck.
+    /// </summary>
+    public int StuckDownloadStalledHours { get; set; } = 6;
 
     /// <summary>
     /// Server-wide MDBList API key shared with all users.
@@ -67,11 +106,6 @@ public class PluginConfiguration : BasePluginConfiguration
     /// can show them as home rows. Uses the server-wide MDBList key above.
     /// </summary>
     public bool MdblistOfficialListsEnabled { get; set; } = true;
-
-    /// <summary>
-    /// Fetch and cache IMDb lists (curated charts) on a schedule so clients can show them as home rows.
-    /// </summary>
-    public bool ImdbListsEnabled { get; set; } = true;
 
     /// <summary>
     /// Maximum number of items cached per official list. Caps cache size and API calls
@@ -98,6 +132,59 @@ public class PluginConfiguration : BasePluginConfiguration
     /// How long a cached studio-logo entry stays fresh before the sync task refetches it.
     /// </summary>
     public int StudioLogosMaxAgeDays { get; set; } = 30;
+
+    /// <summary>
+    /// Plain sentence search for clients ("90s movie about a kid pulled into a board game"). Off
+    /// by default: turning it on downloads a small model and indexes the library and, with the
+    /// TMDB key above, the most popular TMDB titles for Seerr.
+    /// </summary>
+    public bool SmartSearchEnabled { get; set; }
+
+    /// <summary>
+    /// "english" for the small model, or "multilingual" for one that understands searches in about
+    /// 100 languages at the cost of a bigger download and a slower first build.
+    /// </summary>
+    public string SmartSearchModel { get; set; } = "english";
+
+    /// <summary>
+    /// Watches Live TV recordings and tags the ones that come out incomplete. The other Live TV
+    /// recording settings only act while this is on.
+    /// </summary>
+    public bool LiveTvDetectIncompleteRecordings { get; set; } = true;
+
+    /// <summary>Tracks which users own each Live TV timer, series rule and recording, for My Recordings.</summary>
+    public bool LiveTvRecordingOwners { get; set; } = true;
+
+    /// <summary>
+    /// When a Live TV recording comes out incomplete, schedule the earliest later showing of the
+    /// same episode.
+    /// </summary>
+    public bool LiveTvAutoRecordCompleteShowing { get; set; } = false;
+
+    /// <summary>
+    /// A recording written for less than this percentage of its padded schedule is incomplete.
+    /// </summary>
+    public int LiveTvIncompleteThresholdPercent { get; set; } = 90;
+
+    /// <summary>
+    /// When a complete copy of an episode records, delete the copies of it tagged incomplete.
+    /// </summary>
+    public bool LiveTvDeleteIncompleteCopies { get; set; }
+
+    /// <summary>Watch parties that Moonbase hosts. Rooms live in memory and chat is never written down.</summary>
+    public bool WatchPartiesEnabled { get; set; } = true;
+
+    public bool WatchPartyChat { get; set; } = true;
+
+    public bool WatchPartyReactions { get; set; } = true;
+
+    /// <summary>Lets users who opted in get a push when someone starts a party they can watch.</summary>
+    public bool WatchPartyAlerts { get; set; } = true;
+
+    /// <summary>Whether hosts may turn on "Everyone can control playback".</summary>
+    public bool WatchPartyEveryoneControl { get; set; } = true;
+
+    public int WatchPartyMaxMembers { get; set; } = 20;
 
     // ---------------------------------------------------------------------
     // Anime filler, canon and recap markers
@@ -167,6 +254,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public string AnimeMarkerPlacement { get; set; } = "below";
 
+    /// <summary>
+    /// How a client should word the audio pills: "full" for Subbed / Dubbed / Subbed/Dubbed,
+    /// or "short" for Sub / Dub / Sub/Dub.
+    /// </summary>
+    public string AnimeAudioLabelStyle { get; set; } = "full";
+
     // ---------------------------------------------------------------------
     // Which pills a client is allowed to draw
     // ---------------------------------------------------------------------
@@ -191,6 +284,23 @@ public class PluginConfiguration : BasePluginConfiguration
     /// continuity. Off by default for the same reason as manga canon.
     /// </summary>
     public bool AnimeMarkerShowAnimeCanon { get; set; }
+
+    // ---------------------------------------------------------------------
+    // Poster badges
+    // ---------------------------------------------------------------------
+
+    /// <summary>
+    /// Labels Moonfin clients draw on posters, each shown when its conditions hold for the
+    /// item's file. Empty by default, so no poster gets a badge until the admin adds a rule.
+    /// </summary>
+    public List<PosterBadgeRule> PosterBadgeRules { get; set; } = new();
+
+    /// <summary>
+    /// The look a label gets where its rule leaves a setting empty. Null until the admin saves
+    /// the Labels tab, and read as the standard look, so a fresh configuration stays all
+    /// defaults for the backup check.
+    /// </summary>
+    public PosterBadgeDefaults? PosterBadgeDefaults { get; set; }
 
     /// <summary>
     /// Optional default server URL shown in the Moonfin web Add Server dialog.
@@ -237,6 +347,12 @@ public class PluginConfiguration : BasePluginConfiguration
     public string PushRelayUrl { get; set; } = "https://push.moonfin.io/send";
 
     /// <summary>
+    /// Whether push may go through the hosted relay. When off, push only works with a service
+    /// account configured.
+    /// </summary>
+    public bool PushRelayEnabled { get; set; } = true;
+
+    /// <summary>
     /// Optional override for the relay app key, for anyone running their own relay. When empty
     /// the key stamped into the build is used. This is a secret and is never logged.
     /// </summary>
@@ -260,12 +376,12 @@ public class PluginConfiguration : BasePluginConfiguration
         !string.IsNullOrWhiteSpace(FcmServiceAccountJson);
 
     /// <summary>
-    /// True when push can run: either a service account (direct self-hosted send) or a usable
-    /// relay key (hosted default send) is available.
+    /// True when push can run: either a service account (direct self-hosted send) or the relay
+    /// is turned on and has a usable key (hosted default send).
     /// </summary>
     public bool PushEnabled =>
         HasServiceAccount ||
-        GetRelayAppKey() != null;
+        (PushRelayEnabled && GetRelayAppKey() != null);
 
     /// <summary>
     /// Resolves the effective service-account JSON, preferring the file path when set.
@@ -303,6 +419,34 @@ public class PluginConfiguration : BasePluginConfiguration
     public MoonfinSettingsProfile? DefaultUserSettings { get; set; }
 
     /// <summary>
+    /// Admin defaults for desktop, mobile and TV devices. Each set value wins over
+    /// <see cref="DefaultUserSettings"/> on that kind of device.
+    /// </summary>
+    public MoonfinDeviceDefaults? DefaultDeviceSettings { get; set; }
+
+    /// <summary>The admin defaults stored for one profile name, global or a device.</summary>
+    public MoonfinSettingsProfile? GetDefaultsFor(string? profileName) => profileName?.ToLowerInvariant() switch
+    {
+        "tv" => DefaultDeviceSettings?.Tv,
+        "desktop" => DefaultDeviceSettings?.Desktop,
+        "mobile" => DefaultDeviceSettings?.Mobile,
+        _ => DefaultUserSettings
+    };
+
+    /// <summary>
+    /// Libraries added to each new user's My Media and Latest exclude lists, and to existing users'
+    /// when the admin applies the defaults to them.
+    /// </summary>
+    public List<string> DefaultHiddenLibraryIds { get; set; } = new();
+
+    /// <summary>
+    /// Libraries added only to the Latest exclude list, so they stay in navigation but leave the
+    /// recently added rows. Applied like <see cref="DefaultHiddenLibraryIds"/>, which already
+    /// covers both lists.
+    /// </summary>
+    public List<string> DefaultHiddenFromLatestLibraryIds { get; set; } = new();
+
+    /// <summary>
     /// Metadata index for uploaded custom themes stored in the plugin data folder.
     /// </summary>
     public List<UploadedThemeEntry> UploadedThemes { get; set; } = new();
@@ -328,6 +472,24 @@ public class PluginConfiguration : BasePluginConfiguration
     /// whose name contains "game", "rom", or "emulat" are auto-detected.
     /// </summary>
     public List<string> GameLibraryIds { get; set; } = new();
+
+    /// <summary>
+    /// Address of a RomM server whose games fill <see cref="GamesRommLibraryId"/>, for example
+    /// http://192.168.1.20:8080. The plugin talks to RomM itself, so apps never need to reach it.
+    /// </summary>
+    public string? GamesRommUrl { get; set; }
+
+    /// <summary>
+    /// A RomM client token with the roms.read, platforms.read and firmware.read scopes. It stays
+    /// on the server and is never sent to apps.
+    /// </summary>
+    public string? GamesRommToken { get; set; }
+
+    /// <summary>
+    /// The Jellyfin library (as the library picker reports its id) whose games come from RomM
+    /// instead of its folders. Any folder works, an empty one included.
+    /// </summary>
+    public string? GamesRommLibraryId { get; set; }
 
     /// <summary>
     /// Serves the Moonfin Web app with COOP/COEP so it is cross-origin isolated, which is
@@ -384,44 +546,7 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public string? GetEffectiveSeerrUrl()
     {
-        return NormalizeSeerrUrl(SeerrUrl ?? JellyseerrUrl);
-    }
-
-    /// <summary>
-    /// Copies any pre-rename Jellyseerr* values into the Seerr* keys and clears the
-    /// legacy ones. Returns true when something changed so the caller can persist.
-    /// </summary>
-    public bool MigrateLegacyKeys()
-    {
-        var changed = false;
-
-        if (string.IsNullOrEmpty(SeerrUrl) && !string.IsNullOrEmpty(JellyseerrUrl))
-        {
-            SeerrUrl = JellyseerrUrl;
-            changed = true;
-        }
-
-        if (!SeerrEnabled && JellyseerrEnabled)
-        {
-            SeerrEnabled = true;
-            changed = true;
-        }
-
-        if (string.IsNullOrEmpty(SeerrDisplayName) && !string.IsNullOrEmpty(JellyseerrDisplayName))
-        {
-            SeerrDisplayName = JellyseerrDisplayName;
-            changed = true;
-        }
-
-        if (JellyseerrUrl != null || JellyseerrEnabled || JellyseerrDisplayName != null)
-        {
-            JellyseerrUrl = null;
-            JellyseerrEnabled = false;
-            JellyseerrDisplayName = null;
-            changed = true;
-        }
-
-        return changed;
+        return NormalizeSeerrUrl(SeerrUrl);
     }
 
     /// <summary>
@@ -480,6 +605,22 @@ public class PluginConfiguration : BasePluginConfiguration
 /// <summary>
 /// Metadata for an uploaded custom theme JSON file.
 /// </summary>
+/// <summary>
+/// The per-device admin defaults. A class rather than a dictionary, since the plugin configuration
+/// is stored as XML, and its JSON matches DefaultDeviceSettings on Moonbase for Silo and Plex.
+/// </summary>
+public class MoonfinDeviceDefaults
+{
+    [JsonPropertyName("desktop")]
+    public MoonfinSettingsProfile? Desktop { get; set; }
+
+    [JsonPropertyName("mobile")]
+    public MoonfinSettingsProfile? Mobile { get; set; }
+
+    [JsonPropertyName("tv")]
+    public MoonfinSettingsProfile? Tv { get; set; }
+}
+
 public class UploadedThemeEntry
 {
     public string Id { get; set; } = string.Empty;
