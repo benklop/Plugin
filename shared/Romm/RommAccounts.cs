@@ -57,10 +57,12 @@ public sealed class RommAccounts
 {
     // Leaves out me.write, which would let a stored token change the user's RomM password. The
     // cost is that the plugin can't revoke its own token, so unlinking only forgets it.
+    // Collections carry the user's RomM favorites, so reading and editing them are requested too.
     // roms.user.write starts, keeps alive and ends the user's streaming sessions.
     private static readonly string[] Scopes =
     {
-        "roms.read", "platforms.read", "firmware.read", "assets.read", "assets.write", "me.read", "roms.user.write",
+        "roms.read", "platforms.read", "firmware.read", "assets.read", "assets.write", "me.read",
+        "collections.read", "collections.write", "roms.user.write",
     };
 
     private const string StreamingScope = "roms.user.write";

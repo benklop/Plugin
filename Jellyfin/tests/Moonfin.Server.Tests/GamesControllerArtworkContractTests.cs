@@ -172,6 +172,8 @@ public sealed class GamesControllerArtworkContractTests
             [nameof(GamesController.GetStream)] = null,
             [nameof(GamesController.HeartbeatStream)] = null,
             [nameof(GamesController.EndStream)] = null,
+            [nameof(GamesController.GetFavoriteGames)] = null,
+            [nameof(GamesController.PutFavorite)] = null,
         };
 
     public static IEnumerable<object?[]> GamesControllerActionPolicyCases() =>
