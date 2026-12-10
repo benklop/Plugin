@@ -179,7 +179,6 @@ public static class RommParser
         return result;
     }
 
-
     private static RommGame? ParseRom(JsonElement rom, IReadOnlyDictionary<int, RommPlatform> platforms, RommFileRules rules)
     {
         var id = Int(rom, "id");
