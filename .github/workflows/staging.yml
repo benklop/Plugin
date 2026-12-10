@@ -1,0 +1,98 @@
+# Staging builds for this fork's integration branch. Every push to main builds and tests the
+# Jellyfin plugin, attaches the zip to a prerelease, and adds it to repository.json on gh-pages,
+# which Jellyfin reads as a plugin repository:
+#   https://benklop.github.io/Plugin/repository.json
+# Versions are <MoonfinVersion>.<100 + run number>, so each build supersedes the last and the
+# official release of the same three-part version.
+name: Staging
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: staging
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Test
+        run: |
+          dotnet test Jellyfin/tests/Moonfin.Server.Tests/Moonfin.Server.Tests.csproj -c Release
+          dotnet test Emby/tests/Emby.Plugins.Moonfin.Tests/Emby.Plugins.Moonfin.Tests.csproj -c Release
+
+      - name: Version
+        id: version
+        run: |
+          BASE=$(grep -oPm1 '(?<=<MoonfinVersion>)[^<]+' Jellyfin/backend/Moonfin.Server.csproj)
+          echo "version=${BASE}.$((100 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          SKIP_MANIFEST_UPDATE=1 bash Jellyfin/build.sh "$VERSION"
+          # Moonfin Web isn't in this repo; take frontend/ from the latest official release.
+          OFFICIAL=$(curl -fsSL https://raw.githubusercontent.com/Moonfin-Client/Plugin/refs/heads/master/manifest.json \
+            | jq -r '.[0].versions[0].sourceUrl')
+          mkdir -p "$RUNNER_TEMP/official"
+          curl -fsSL "$OFFICIAL" -o "$RUNNER_TEMP/official.zip"
+          unzip -q "$RUNNER_TEMP/official.zip" 'frontend/*' -d "$RUNNER_TEMP/official"
+          (cd "$RUNNER_TEMP/official" && zip -q -r "$GITHUB_WORKSPACE/Jellyfin/Moonfin.Server-$VERSION.zip" frontend)
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          git log -1 --format='%s%n%n%b' > "$RUNNER_TEMP/notes.md"
+          gh release create "staging-$VERSION" "Jellyfin/Moonfin.Server-$VERSION.zip" \
+            --prerelease --target "$GITHUB_SHA" --title "Staging $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+
+      - name: Publish repository.json
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          ZIP="Jellyfin/Moonfin.Server-$VERSION.zip"
+          SUM=$(md5sum "$ZIP" | cut -d' ' -f1)
+          ABI=$(unzip -p "$ZIP" meta.json | jq -r .targetAbi)
+          URL="https://github.com/$GITHUB_REPOSITORY/releases/download/staging-$VERSION/Moonfin.Server-$VERSION.zip"
+          LOG="$(git log -1 --format=%s) ($(git rev-parse --short HEAD))"
+          unzip -p "$ZIP" meta.json > "$RUNNER_TEMP/meta.json"
+
+          git config user.name github-actions
+          git config user.email github-actions@users.noreply.github.com
+          if git fetch origin gh-pages; then
+            git worktree add "$RUNNER_TEMP/pages" origin/gh-pages
+            git -C "$RUNNER_TEMP/pages" checkout -B gh-pages
+          else
+            git worktree add --orphan -b gh-pages "$RUNNER_TEMP/pages"
+          fi
+          cd "$RUNNER_TEMP/pages"
+          [ -f repository.json ] || echo '[]' > repository.json
+          # Keep the ten newest builds so a bad one can be rolled back from Jellyfin's catalog.
+          jq --slurpfile meta "$RUNNER_TEMP/meta.json" \
+             --arg v "$VERSION" --arg sum "$SUM" --arg abi "$ABI" --arg url "$URL" --arg log "$LOG" \
+             --arg time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+            ($meta[0] | {guid, name, description, overview, owner, category}) as $plugin
+            | [$plugin + {versions: ([{version: $v, changelog: $log, targetAbi: $abi, sourceUrl: $url,
+                                      checksum: $sum, timestamp: $time}]
+                                     + ((.[0].versions // []) | map(select(.version != $v))))[:10]}]
+          ' repository.json > repository.json.tmp
+          mv repository.json.tmp repository.json
+          touch .nojekyll
+          git add repository.json .nojekyll
+          git commit -m "Publish staging $VERSION"
+          git push origin gh-pages
