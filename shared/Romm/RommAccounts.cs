@@ -57,10 +57,12 @@ public sealed class RommAccounts
 {
     // Leaves out me.write, which would let a stored token change the user's RomM password. The
     // cost is that the plugin can't revoke its own token, so unlinking only forgets it.
-    // roms.user.write starts, keeps alive and ends the user's streaming sessions.
+    // roms.user.write starts, keeps alive and ends the user's streaming sessions. Collections carry
+    // the user's RomM favorites, so reading and editing them are requested too.
     private static readonly string[] Scopes =
     {
-        "roms.read", "platforms.read", "firmware.read", "assets.read", "assets.write", "me.read", StreamingScope,
+        "roms.read", "platforms.read", "firmware.read", "assets.read", "assets.write", "me.read",
+        "collections.read", "collections.write", StreamingScope,
     };
 
     private const string StreamingScope = "roms.user.write";
@@ -89,6 +91,14 @@ public sealed class RommAccounts
     public bool CanStream(Guid userId) =>
         LinkedAccount(userId, _settings()) is { } account &&
         account.Scopes?.Contains(StreamingScope, StringComparer.Ordinal) == true;
+
+    /// <summary>
+    /// The user's link for the RomM server configured now, as one pair: the server it was made on
+    /// and its token. A caller that reads them together can't send one server's token to another
+    /// when the admin changes servers mid-request.
+    /// </summary>
+    public (string BaseUrl, string Token)? LinkFor(Guid userId) =>
+        LinkedAccount(userId, _settings()) is { } account ? (account.BaseUrl, account.Token) : null;
 
     /// <summary>The user's link, after asking RomM whether a pending one was approved.</summary>
     public async Task<RommAccountStatus> StatusAsync(Guid userId, CancellationToken cancellationToken)

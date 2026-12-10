@@ -232,6 +232,18 @@ public class GameDetail : GameSummary
     [JsonPropertyName("backendOverrideSupported")]
     public bool BackendOverrideSupported { get; set; }
 
+    /// <summary>Whether the current user has this RomM game in their RomM favorites.</summary>
+    [JsonPropertyName("favorite")]
+    public bool Favorite { get; set; }
+
+    /// <summary>
+    /// Whether this game can be favorited at all: a RomM game whose user has a RomM link.
+    /// Omitted for local games, which have no favorites.
+    /// </summary>
+    [JsonPropertyName("favoritesSupported")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool FavoritesSupported { get; set; }
+
     /// <summary>
     /// Set when this RomM game can stream from one of RomM's emulator containers for this user,
     /// or when the user must link RomM again to stream it. Absent everywhere else.

@@ -96,12 +96,16 @@ public sealed class RommSource
         Accounts = accountsFolder == null ? null : new RommAccounts(settings, httpClient, accountsFolder);
         Streaming = Accounts == null ? null : new RommStreaming(this, httpClient);
         _streamableSlugs = streamableSlugs ?? StreamableSlugsAsync;
+        Favorites = Accounts == null ? null : new RommFavorites(this);
     }
 
     public RommAccounts? Accounts { get; }
 
     /// <summary>Streaming from RomM's emulator containers. Needs users' own RomM links, so null without them.</summary>
     public RommStreaming? Streaming { get; }
+
+    /// <summary>The users' RomM favorites. Needs their own links, so null without them.</summary>
+    public RommFavorites? Favorites { get; }
 
     /// <summary>Raised when a RomM load changed the games clients see.</summary>
     public event Action? Changed;
