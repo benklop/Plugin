@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "3.1.1.102",
+        "changelog": "Merge branch 'feat/romm-snapshot-cache' into test/all-prs-1210 (62466ab)",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/benklop/Plugin/releases/download/staging-3.1.1.102/Moonfin.Server-3.1.1.102.zip",
+        "checksum": "1b591454cd072a56bc7f48dca5b453cf",
+        "timestamp": "2026-12-10T22:34:40Z"
+      },
+      {
         "version": "3.1.1.101",
         "changelog": "ci: publish staging builds of main as a plugin repository (9ea2f07)",
         "targetAbi": "10.10.0.0",
