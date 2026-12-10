@@ -1,0 +1,20 @@
+[
+  {
+    "guid": "8c5d0e91-4f2a-4b6d-9e3f-1a7c8d9e0f2b",
+    "name": "Moonbase",
+    "description": "Moonbase is the Moonfin server plugin for Jellyfin, powering settings sync, the Moonfin Web app at /Moonfin/Web/, a built-in theme editor with custom theme APIs, media bar and ratings integrations, and Seerr proxy/SSO with admin defaults and broadcasts across Moonfin clients.",
+    "overview": "Moonfin server plugin for Jellyfin with web app hosting, settings sync, theming, and Seerr integrations",
+    "owner": "RadicalMuffinMan",
+    "category": "General",
+    "versions": [
+      {
+        "version": "3.1.1.101",
+        "changelog": "ci: publish staging builds of main as a plugin repository (9ea2f07)",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/benklop/Plugin/releases/download/staging-3.1.1.101/Moonfin.Server-3.1.1.101.zip",
+        "checksum": "ea9f56a9b73eba73b80e1580db9e4fc3",
+        "timestamp": "2026-12-10T20:30:40Z"
+      }
+    ]
+  }
+]
