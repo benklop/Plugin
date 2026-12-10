@@ -127,6 +127,22 @@ public static class RommParser
             : new RommStreamClaim { Platform = platform, Container = container, ClaimedAt = claimedAt, Label = Text(root, "label") ?? string.Empty };
     }
 
+    /// <summary>The state ids RomM would resume as they are.</summary>
+    public static RommStatePicks ParseStatePicks(JsonElement root) => new RommStatePicks
+    {
+        Native = IntList(root, "native"),
+    };
+
+    private static List<int> IntList(JsonElement root, string name) =>
+        root.ValueKind == JsonValueKind.Object &&
+        root.TryGetProperty(name, out var values) &&
+        values.ValueKind == JsonValueKind.Array
+            ? values.EnumerateArray()
+                .Where(value => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out _))
+                .Select(value => value.GetInt32())
+                .ToList()
+            : new List<int>();
+
     public static RommStreamStatus ParseStreamStatus(JsonElement root) => new RommStreamStatus
     {
         Active = Text(root, "status") == "active",

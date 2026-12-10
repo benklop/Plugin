@@ -23,6 +23,14 @@ public sealed class RommStreamOffer
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool NeedsRelink { get; set; }
 
+    /// <summary>
+    /// A stream of this game starts on old progress: a state RomM resumes as it is, or the save
+    /// archive the claim restores when it names none. The page offers Continue on it.
+    /// </summary>
+    [JsonPropertyName("hasSave")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HasSave { get; set; }
+
     /// <summary>The game streams for this user now: a relink offer carries no label.</summary>
     [JsonIgnore]
     public bool Available => Label != null;
@@ -158,10 +166,13 @@ public sealed class RommStreaming
     public async Task<RommStreamSession> StartAsync(Guid userId, RommGame game, RommPlatform platform, CancellationToken cancellationToken)
     {
         var client = ClientFor(userId);
+        // RomM boots the newest state when the claim names one; a claim that names none still
+        // restores the newest save archive for the platform's emulator.
+        var stateId = await ResumableStateIdAsync(client, game.Id, cancellationToken).ConfigureAwait(false);
         RommStreamClaim claim;
         try
         {
-            claim = await client.ClaimStreamAsync(game.Id, cancellationToken).ConfigureAwait(false);
+            claim = await client.ClaimStreamAsync(game.Id, stateId, cancellationToken).ConfigureAwait(false);
         }
         catch (RommRequestException e)
         {
@@ -193,6 +204,69 @@ public sealed class RommStreaming
             SessionId = EncodeSessionId(userId, claim.Platform, claim.ClaimedAt),
             Label = claim.Label,
         };
+    }
+
+    /// <summary>
+    /// Whether a stream of this game starts on old progress: a state the claim resumes as it is,
+    /// or the save archive RomM restores when the claim names none. RomM being unable to answer
+    /// reads as no save, so the page offers a fresh start rather than a Continue that would not
+    /// resume.
+    /// </summary>
+    public async Task<bool> HasResumeAsync(Guid userId, int romId, RommPlatform platform, CancellationToken cancellationToken)
+    {
+        var settings = _source.Settings;
+        var accounts = _source.Accounts;
+        var token = accounts?.TokenFor(userId);
+        if (settings == null || token == null || !accounts!.CanStream(userId))
+        {
+            // Unlinked since the offer was read: no progress to show, and the page still loads.
+            return false;
+        }
+
+        var client = new RommClient(_http(), settings.BaseUrl, token);
+        if (await ResumableStateIdAsync(client, romId, cancellationToken).ConfigureAwait(false) != null)
+        {
+            return true;
+        }
+
+        var row = await PlatformRowAsync(token, platform, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return row != null &&
+                await client.HasSavesAsync(romId, row.Emulator, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (RommAccounts.IsRommFailure(e) && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// The newest state a claim resumes as it is, or null when none is native to the platform's
+    /// emulator. Best effort: a RomM that cannot answer starts the game fresh rather than
+    /// refusing to start it.
+    /// </summary>
+    private async Task<int?> ResumableStateIdAsync(RommClient client, int romId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var picks = await client.GetStreamStatePicksAsync(romId, cancellationToken).ConfigureAwait(false);
+            if (picks.Native.Count == 0)
+            {
+                return null;
+            }
+
+            var native = picks.Native.ToHashSet();
+            return (await client.ListStatesAsync(romId, cancellationToken).ConfigureAwait(false))
+                .Where(state => native.Contains(state.Id))
+                .OrderByDescending(state => state.UpdatedUtc)
+                .Select(state => (int?)state.Id)
+                .FirstOrDefault();
+        }
+        catch (Exception e) when (RommAccounts.IsRommFailure(e) && !cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
     }
 
     public Task<RommStreamState> StatusAsync(Guid userId, RommPlatform platform, string sessionId, CancellationToken cancellationToken) =>
