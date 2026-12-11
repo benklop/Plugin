@@ -8,6 +8,14 @@
     "category": "General",
     "versions": [
       {
+        "version": "3.1.1.104",
+        "changelog": "fix: keep stream-only RomM games out of favorites for clients that cannot stream (3ee968a)",
+        "targetAbi": "10.10.0.0",
+        "sourceUrl": "https://github.com/benklop/Plugin/releases/download/staging-3.1.1.104/Moonfin.Server-3.1.1.104.zip",
+        "checksum": "9b0301ba1fd634275330eddb3cfc5b22",
+        "timestamp": "2026-12-11T00:34:25Z"
+      },
+      {
         "version": "3.1.1.103",
         "changelog": "Merge branch 'feat/romm-snapshot-cache' into test/all-prs-1210 (c45bca7)",
         "targetAbi": "10.10.0.0",
