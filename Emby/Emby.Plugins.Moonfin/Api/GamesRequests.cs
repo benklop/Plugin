@@ -46,6 +46,9 @@ namespace Emby.Plugins.Moonfin.Api
     {
         public string LibraryId { get; set; } = string.Empty;
         public int? Limit { get; set; }
+
+        /// <summary>Set by clients that play RomM streams, so RomM's stream-only platforms are listed.</summary>
+        public bool? CanStream { get; set; }
     }
 
     [Route("/Moonfin/Games/{LibraryId}/Games/{GameId}", "GET")]

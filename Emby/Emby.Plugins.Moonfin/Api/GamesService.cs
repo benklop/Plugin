@@ -126,7 +126,7 @@ namespace Emby.Plugins.Moonfin.Api
             if (!GamesEnabled() || games == null || artwork == null) return Json(Array.Empty<object>());
 
             var favorites = await games
-                .GetFavoriteGamesAsync(request.LibraryId, UserId(), Math.Clamp(request.Limit ?? 20, 1, 100), Request.CancellationToken)
+                .GetFavoriteGamesAsync(request.LibraryId, UserId(), Math.Clamp(request.Limit ?? 20, 1, 100), Request.CancellationToken, request.CanStream == true)
                 .ConfigureAwait(false);
             var artworkBySystem = await artwork
                 .GetSystemArtworkBatchAsync(request.LibraryId, favorites.Select(game => game.System).Distinct(StringComparer.Ordinal), Request.CancellationToken)

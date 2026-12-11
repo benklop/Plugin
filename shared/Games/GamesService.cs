@@ -549,7 +549,8 @@ public partial class GamesService
         string libraryId,
         Guid? userId,
         int limit,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool canStream = false)
     {
         if (_romm?.Owns(libraryId) != true || _romm.Favorites == null || userId == null ||
             !_romm.Favorites.IsSupported(userId))
@@ -565,6 +566,7 @@ public partial class GamesService
         }
 
         var games = new List<(RecentGame Game, RommGame? Romm)>();
+        var streamOnly = ShowsStreamOnly(userId, canStream);
         foreach (var game in snapshot.Games)
         {
             if (!favoriteIds.Contains(game.Id))
@@ -573,7 +575,7 @@ public partial class GamesService
             }
 
             var platform = snapshot.FindPlatform(game.PlatformId);
-            if (platform == null)
+            if (platform == null || (!streamOnly && IsStreamOnly(platform)))
             {
                 continue;
             }

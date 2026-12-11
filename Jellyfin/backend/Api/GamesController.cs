@@ -383,6 +383,7 @@ public class GamesController : ControllerBase
     public async Task<ActionResult<IEnumerable<RecentGame>>> GetFavoriteGames(
         [FromRoute] string libraryId,
         [FromQuery] int? limit,
+        [FromQuery] bool? canStream,
         CancellationToken cancellationToken)
     {
         if (!GamesEnabled())
@@ -391,7 +392,7 @@ public class GamesController : ControllerBase
         }
 
         var games = await _gamesService
-            .GetFavoriteGamesAsync(libraryId, this.GetUserIdFromClaims(), Math.Clamp(limit ?? 20, 1, 100), cancellationToken)
+            .GetFavoriteGamesAsync(libraryId, this.GetUserIdFromClaims(), Math.Clamp(limit ?? 20, 1, 100), cancellationToken, canStream == true)
             .ConfigureAwait(false);
         var artwork = await _artwork
             .GetSystemArtworkBatchAsync(libraryId, games.Select(game => game.System).Distinct(StringComparer.Ordinal), cancellationToken)
