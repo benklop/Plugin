@@ -713,6 +713,10 @@
                             <span class="material-icons moonfinNavIcon" aria-hidden="true">campaign</span>
                             <span class="moonfinNavText"><span class="moonfinNavLabel">Actions</span><span class="moonfinNavSub">Apply Defaults &amp; Broadcast</span></span>
                         </button>
+                        <button type="button" class="moonfinNavItem" data-tab="quickConnect">
+                            <span class="material-icons moonfinNavIcon" aria-hidden="true">qr_code_2</span>
+                            <span class="moonfinNavText"><span class="moonfinNavLabel">Quick Connect</span><span class="moonfinNavSub">Sign in a device by grant</span></span>
+                        </button>
                         <button type="button" class="moonfinNavItem" data-tab="help">
                             <span class="material-icons moonfinNavIcon" aria-hidden="true">help_outline</span>
                             <span class="moonfinNavText"><span class="moonfinNavLabel">Help</span><span class="moonfinNavSub">Web plugin status</span></span>
@@ -3549,6 +3553,56 @@
                         <div id="BroadcastMessageResult" class="fieldDescription" style="display:none; margin-top:0.8em;"></div>
                     </div>
 
+                    </section>
+                    <section class="moonfinTabPanel" data-tab="quickConnect">
+                    <div class="verticalSection">
+                        <h3 class="sectionTitle">Quick Connect Grants</h3>
+                        <div class="fieldDescription" style="margin-bottom: 0.8em;">
+                            Sign a device in without anyone typing its code. A grant approves the next Quick Connect
+                            request from this device ID, coming from one of these networks, as one user. Each grant is
+                            used up by that one request and lapses after Jellyfin's 10 minute Quick Connect timeout.
+                            Pick several users to arm one grant each; the device's requests are approved in that order.
+                            Any other request shows its code and is approved the normal way. Grants are kept in memory
+                            only, so a restart drops them.
+                        </div>
+                        <div id="MoonfinQcDisabled" class="fieldDescription" style="display:none; color:#ff9800; margin-bottom:0.8em;">
+                            Quick Connect is turned off in Jellyfin's dashboard, so grants can't be armed.
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="MoonfinQcLabel">Label</label>
+                            <input type="text" id="MoonfinQcLabel" is="emby-input" maxlength="80" placeholder="Living room TV" />
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="MoonfinQcDeviceId">Device ID</label>
+                            <input type="text" id="MoonfinQcDeviceId" is="emby-input" maxlength="200" placeholder="mdm-12" />
+                            <div class="fieldDescription">The device ID the app sends. Recent requests below show it.</div>
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="MoonfinQcNetworks">Networks</label>
+                            <input type="text" id="MoonfinQcNetworks" is="emby-input" maxlength="400" placeholder="100.64.1.5, 192.168.8.0/24" />
+                            <div class="fieldDescription">
+                                IP addresses or CIDR ranges the request must come from, separated by commas. Behind a
+                                reverse proxy, the proxy must be in Jellyfin's Known Proxies, or no request is approved.
+                            </div>
+                        </div>
+                        <div class="inputContainer">
+                            <div class="inputLabel">Users</div>
+                            <div id="MoonfinQcUsers" style="display:flex; flex-wrap:wrap; gap:4px 18px;"></div>
+                        </div>
+                        <button is="emby-button" type="button" id="MoonfinQcArm" class="raised button-submit">
+                            <span>Arm grants</span>
+                        </button>
+                        <div id="MoonfinQcError" class="fieldDescription" style="color:#ff5252; margin-top:0.6em;"></div>
+                    </div>
+                    <div class="verticalSection">
+                        <h3 class="sectionTitle">Armed Grants</h3>
+                        <div id="MoonfinQcGrants" class="paperList"></div>
+                    </div>
+                    <div class="verticalSection">
+                        <h3 class="sectionTitle">Recent Requests</h3>
+                        <div class="fieldDescription" style="margin-bottom:0.6em;">Quick Connect requests seen while a grant was armed, newest first.</div>
+                        <div id="MoonfinQcRecent" class="paperList"></div>
+                    </div>
                     </section>
                     <section class="moonfinTabPanel" data-tab="help">
                     <div class="verticalSection">
@@ -8038,6 +8092,115 @@
                     container.innerHTML = '<div style="padding:16px; text-align:center; color:#ff5252;">Could not load active downloads. The server may be restarting.</div>';
                 });
             }
+
+            // ---- Quick Connect grants ----
+            var moonfinQc = (function() {
+                var usersById = {};
+                var timer = null;
+
+                function qcEsc(v) { var d = document.createElement('div'); d.textContent = v == null ? '' : String(v); return d.innerHTML; }
+                function qcNorm(id) { return String(id || '').replace(/-/g, '').toLowerCase(); }
+                function userName(id) { return usersById[qcNorm(id)] || id; }
+
+                function loadUsers() {
+                    return ApiClient.getUsers().then(function(users) {
+                        var box = document.querySelector('#MoonfinQcUsers');
+                        usersById = {};
+                        box.innerHTML = users.map(function(u) {
+                            usersById[qcNorm(u.Id)] = u.Name;
+                            return '<label class="emby-checkbox-label" style="width:auto;"><input type="checkbox" is="emby-checkbox" class="moonfinQcUser" value="' + qcEsc(u.Id) + '" /><span>' + qcEsc(u.Name) + '</span></label>';
+                        }).join('');
+                    });
+                }
+
+                function render(state) {
+                    document.querySelector('#MoonfinQcDisabled').style.display = state.quickConnectEnabled ? 'none' : '';
+                    var now = Date.now();
+                    var grants = state.grants || [];
+                    document.querySelector('#MoonfinQcGrants').innerHTML = grants.length ? grants.map(function(g) {
+                        var left = Math.max(0, Math.round((Date.parse(g.ExpiresUtc) - now) / 1000));
+                        return '<div class="listItem"><div class="listItemBody"><div class="listItemBodyText">' + qcEsc(userName(g.UserId)) + ' on ' + qcEsc(g.DeviceId) + (g.Label ? ' (' + qcEsc(g.Label) + ')' : '') + '</div>'
+                            + '<div class="listItemBodyText secondary">From ' + qcEsc((g.Networks || []).join(', ')) + ', ' + Math.floor(left / 60) + 'm ' + (left % 60) + 's left</div></div>'
+                            + '<button is="paper-icon-button-light" type="button" class="moonfinQcRevoke" data-id="' + qcEsc(g.Id) + '" title="Disarm"><span class="material-icons" aria-hidden="true">close</span></button></div>';
+                    }).join('') : '<div class="fieldDescription">No grants armed.</div>';
+
+                    var labels = { approved: 'Approved', noGrant: 'No grant matched', untrustedProxy: 'Proxy not trusted', failed: 'Approval failed' };
+                    var recent = state.recent || [];
+                    document.querySelector('#MoonfinQcRecent').innerHTML = recent.length ? recent.map(function(r) {
+                        return '<div class="listItem"><div class="listItemBody"><div class="listItemBodyText">' + qcEsc(r.DeviceName || 'Unknown device') + ' (' + qcEsc(r.DeviceId) + ') from ' + qcEsc(r.RemoteAddress || 'unknown address') + '</div>'
+                            + '<div class="listItemBodyText secondary">' + qcEsc(new Date(r.TimeUtc).toLocaleTimeString()) + ', ' + qcEsc(labels[r.Outcome] || r.Outcome)
+                            + (r.UserId ? ' as ' + qcEsc(userName(r.UserId)) : '') + (r.Detail ? '. ' + qcEsc(r.Detail) : '') + '</div></div></div>';
+                    }).join('') : '<div class="fieldDescription">None yet.</div>';
+
+                    Array.prototype.forEach.call(document.querySelectorAll('.moonfinQcRevoke'), function(btn) {
+                        btn.addEventListener('click', function() {
+                            ApiClient.ajax({ type: 'DELETE', url: ApiClient.getUrl('Moonfin/Admin/QuickConnect/Grants/' + btn.getAttribute('data-id')) })
+                                .then(refresh, refresh);
+                        });
+                    });
+                }
+
+                function refresh() {
+                    // Stop polling once the admin has left this page.
+                    var list = document.querySelector('#MoonfinQcGrants');
+                    if (!list || !document.body.contains(list)) {
+                        if (timer) { clearInterval(timer); timer = null; }
+                        return Promise.resolve();
+                    }
+                    return ApiClient.getJSON(ApiClient.getUrl('Moonfin/Admin/QuickConnect')).then(render, function() {});
+                }
+
+                function showError(text) { document.querySelector('#MoonfinQcError').textContent = text || ''; }
+
+                function arm() {
+                    showError('');
+                    var userIds = Array.prototype.filter.call(document.querySelectorAll('.moonfinQcUser'), function(c) { return c.checked; })
+                        .map(function(c) { return c.value; });
+                    var body = {
+                        label: document.querySelector('#MoonfinQcLabel').value,
+                        deviceId: document.querySelector('#MoonfinQcDeviceId').value.trim(),
+                        networks: document.querySelector('#MoonfinQcNetworks').value.split(',').map(function(n) { return n.trim(); }).filter(Boolean),
+                        userIds: userIds
+                    };
+                    fetch(ApiClient.getUrl('Moonfin/Admin/QuickConnect/Grants'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'Authorization': 'MediaBrowser Token="' + ApiClient.accessToken() + '"' },
+                        body: JSON.stringify(body)
+                    }).then(function(res) {
+                        if (res.ok) {
+                            Array.prototype.forEach.call(document.querySelectorAll('.moonfinQcUser'), function(c) { c.checked = false; });
+                            return refresh();
+                        }
+                        return res.json().then(function(err) { showError(err && err.error ? err.error : 'Could not arm the grants.'); }, function() { showError('Could not arm the grants.'); });
+                    }, function() { showError('Could not reach the server.'); });
+                }
+
+                var started = false;
+                return {
+                    start: function() {
+                        if (!started) {
+                            started = true;
+                            document.querySelector('#MoonfinQcArm').addEventListener('click', arm);
+                        }
+                        loadUsers().then(refresh, refresh);
+                        if (!timer) { timer = setInterval(refresh, 5000); }
+                    },
+                    stop: function() {
+                        if (timer) { clearInterval(timer); timer = null; }
+                    }
+                };
+            })();
+
+            Array.prototype.forEach.call(document.querySelectorAll('.moonfinNavItem'), function(item) {
+                item.addEventListener('click', function() {
+                    if (this.getAttribute('data-tab') === 'quickConnect') { moonfinQc.start(); } else { moonfinQc.stop(); }
+                });
+            });
+            try {
+                if (window.localStorage.getItem('moonfinAdminActiveTab') === 'quickConnect') {
+                    setTimeout(moonfinQc.start, 100);
+                }
+            } catch (e) {}
 
             var syncNavItems = document.querySelectorAll('.moonfinNavItem');
             for (var sn = 0; sn < syncNavItems.length; sn++) {
