@@ -1,6 +1,8 @@
 using MediaBrowser.Controller;
 using MediaBrowser.Controller.Plugins;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using Moonfin.Server.Api;
 using Moonfin.Server.Services;
 
 namespace Moonfin.Server;
@@ -70,6 +72,8 @@ public class PluginServiceRegistrator : IPluginServiceRegistrator
         serviceCollection.AddSingleton<GameThumbService>();
         serviceCollection.AddSingleton<LaunchBoxService>();
         serviceCollection.AddSingleton<UserBookmarksService>();
+        serviceCollection.AddSingleton<QuickConnectGrants>();
+        serviceCollection.Configure<MvcOptions>(options => options.Filters.Add<QuickConnectInitiateFilter>());
         serviceCollection.AddHttpClient();
 
         // The custom row scrapes need a browser user agent to get a normal page back, and a
